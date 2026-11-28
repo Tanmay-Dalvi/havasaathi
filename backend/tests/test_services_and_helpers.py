@@ -273,10 +273,56 @@ async def test_failed_weather_does_not_poison_cache_and_recovers_after_cooldown(
 async def test_fetch_open_meteo_retries_once_on_429():
     service = EnvironmentalService()
     req = httpx.Request("GET", WEATHER_URL)
-    r429 = httpx.Response(429, headers={"Retry-After": "0", "X-RateLimit-Remaining": "0"}, request=req)
+    r429_retryable = httpx.Response(429, headers={"Retry-After": "0"}, request=req)
     r200 = httpx.Response(200, json={"current": {"temperature_2m": 25.0}}, request=req)
 
-    with patch("app.environmental.open_meteo.httpx.AsyncClient.get", new_callable=AsyncMock, side_effect=[r429, r200]):
+    with patch("app.environmental.open_meteo.httpx.AsyncClient.get", new_callable=AsyncMock, side_effect=[r429_retryable, r200]):
         data = await service._fetch_open_meteo(WEATHER_URL, {"latitude": 19.07, "longitude": 72.88})
         assert data["current"]["temperature_2m"] == 25.0
+
+    # When X-RateLimit-Remaining is 0, 429 fails fast with 1 call instead of repeating against an empty bucket
+    r429_exhausted = httpx.Response(429, headers={"X-RateLimit-Remaining": "0"}, request=req)
+    with patch("app.environmental.open_meteo.httpx.AsyncClient.get", new_callable=AsyncMock, return_value=r429_exhausted) as mock_get:
+        with pytest.raises(httpx.HTTPStatusError):
+            await service._fetch_open_meteo(WEATHER_URL, {"latitude": 19.07, "longitude": 72.88})
+        assert mock_get.call_count == 1
+
+
+@pytest.mark.asyncio
+async def test_global_weather_429_cooldown_skips_redundant_weather_calls_across_cities(db_session: Session):
+    service = EnvironmentalService()
+    aq_payload = sample_open_meteo_aq(pm25=120.0, us_aqi=185)
+    req_weather = httpx.Request("GET", WEATHER_URL)
+    reset_ts = str(int((datetime.now(UTC) + timedelta(seconds=90)).timestamp()))
+    r429 = httpx.Response(
+        429,
+        headers={"X-RateLimit-Remaining": "0", "X-RateLimit-Reset": reset_ts},
+        request=req_weather,
+    )
+    err_429 = httpx.HTTPStatusError("429 Too Many Requests", request=req_weather, response=r429)
+
+    with patch.object(
+        service,
+        "_fetch_open_meteo",
+        new_callable=AsyncMock,
+        side_effect=[aq_payload, err_429],
+    ) as mock_first:
+        delhi = await service.get_air_quality_summary(db_session, "Delhi", 28.61, 77.21, "IN")
+        assert delhi.primary_aqi is not None
+        assert delhi.weather.temperature_c is None
+        assert mock_first.call_count == 2
+        assert service._weather_rate_limited_until is not None
+
+    # Request for a DIFFERENT uncached city must call ONLY AQ_URL and skip WEATHER_URL while in cooldown
+    with patch.object(
+        service,
+        "_fetch_open_meteo",
+        new_callable=AsyncMock,
+        return_value=aq_payload,
+    ) as mock_second:
+        mumbai = await service.get_air_quality_summary(db_session, "Mumbai", 19.07, 72.88, "IN")
+        assert mumbai.primary_aqi is not None
+        assert mumbai.weather.dispersion_note == "Meteorological dispersion data unavailable."
+        assert mock_second.call_count == 1
+        assert mock_second.call_args.args[0] == AQ_URL
 

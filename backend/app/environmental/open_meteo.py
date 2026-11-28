@@ -56,6 +56,8 @@ _HTTP_HEADERS = {
 }
 _RETRYABLE_STATUS_CODES = {429, 502, 503, 504}
 _WEATHER_RETRY_COOLDOWN_SECONDS = 60
+_WEATHER_RATELIMIT_DEFAULT_COOLDOWN_SECONDS = 90
+_WEATHER_RATELIMIT_MAX_COOLDOWN_SECONDS = 300
 
 
 def _describe_upstream_error(exc: BaseException) -> str:
@@ -67,8 +69,47 @@ def _describe_upstream_error(exc: BaseException) -> str:
     return type(exc).__name__
 
 
-def _weather_retry_after_iso(now: datetime) -> str:
-    return (now + timedelta(seconds=_WEATHER_RETRY_COOLDOWN_SECONDS)).isoformat()
+def _parse_rate_limit_cooldown_seconds(headers: httpx.Headers, now: datetime) -> int:
+    """Compute a bounded cooldown duration (60-300s) from Open-Meteo rate-limit headers."""
+    retry_after = headers.get("Retry-After")
+    if retry_after:
+        try:
+            return min(max(int(float(retry_after)), _WEATHER_RETRY_COOLDOWN_SECONDS), _WEATHER_RATELIMIT_MAX_COOLDOWN_SECONDS)
+        except ValueError:
+            pass
+
+    reset_raw = headers.get("X-RateLimit-Reset")
+    if reset_raw:
+        try:
+            reset_val = float(reset_raw)
+            delta = (reset_val - now.timestamp()) if reset_val > 1_000_000_000 else reset_val
+            if delta > 0:
+                return min(max(int(delta) + 2, _WEATHER_RETRY_COOLDOWN_SECONDS), _WEATHER_RATELIMIT_MAX_COOLDOWN_SECONDS)
+        except ValueError:
+            pass
+
+    return _WEATHER_RATELIMIT_DEFAULT_COOLDOWN_SECONDS
+
+
+def _should_retry_429_immediately(resp: httpx.Response) -> bool:
+    rem_raw = resp.headers.get("X-RateLimit-Remaining")
+    if rem_raw is not None:
+        try:
+            if float(rem_raw) <= 0:
+                return False
+        except ValueError:
+            pass
+    retry_after = resp.headers.get("Retry-After")
+    if retry_after:
+        try:
+            return float(retry_after) <= 2.0
+        except ValueError:
+            return False
+    return False
+
+
+def _weather_retry_after_iso(now: datetime, cooldown_seconds: int = _WEATHER_RETRY_COOLDOWN_SECONDS) -> str:
+    return (now + timedelta(seconds=cooldown_seconds)).isoformat()
 
 
 def _should_retry_weather(cached: dict, now: datetime) -> bool:
@@ -134,6 +175,7 @@ class EnvironmentalService:
 
     def __init__(self, settings: Settings | None = None) -> None:
         self.settings = settings or get_settings()
+        self._weather_rate_limited_until: datetime | None = None
 
     def _get_cache(self, db: Session, cache_key: str) -> tuple[dict | None, bool, datetime | None]:
         entry = db.get(EnvironmentalCache, cache_key)
@@ -169,8 +211,31 @@ class EnvironmentalService:
             )
         db.commit()
 
+    def _weather_in_global_cooldown(self, now: datetime) -> bool:
+        return self._weather_rate_limited_until is not None and now < self._weather_rate_limited_until
+
+    def _record_weather_failure(self, exc: BaseException, now: datetime) -> int:
+        cooldown = _WEATHER_RETRY_COOLDOWN_SECONDS
+        if isinstance(exc, httpx.HTTPStatusError) and exc.response.status_code == 429:
+            cooldown = _parse_rate_limit_cooldown_seconds(exc.response.headers, now)
+            until = now + timedelta(seconds=cooldown)
+            if self._weather_rate_limited_until is None or until > self._weather_rate_limited_until:
+                self._weather_rate_limited_until = until
+        logger.warning(
+            "Open-Meteo weather fetch failed (cooldown=%ss): %s",
+            cooldown,
+            _describe_upstream_error(exc),
+        )
+        return cooldown
+
     def _update_cached_weather(
-        self, db: Session, cache_key: str, cached: dict, weather_data: dict | None, now: datetime
+        self,
+        db: Session,
+        cache_key: str,
+        cached: dict,
+        weather_data: dict | None,
+        now: datetime,
+        cooldown_seconds: int = _WEATHER_RETRY_COOLDOWN_SECONDS,
     ) -> None:
         existing = db.get(EnvironmentalCache, cache_key)
         if not existing:
@@ -180,7 +245,7 @@ class EnvironmentalService:
         if weather_data is not None:
             updated.pop("weather_retry_after", None)
         else:
-            updated["weather_retry_after"] = _weather_retry_after_iso(now)
+            updated["weather_retry_after"] = _weather_retry_after_iso(now, cooldown_seconds)
         existing.payload_json = json.dumps(updated)
         db.commit()
 
@@ -193,6 +258,8 @@ class EnvironmentalService:
                 try:
                     resp = await client.get(url, params=params)
                     if resp.status_code in _RETRYABLE_STATUS_CODES and attempt == 1:
+                        if resp.status_code == 429 and not _should_retry_429_immediately(resp):
+                            resp.raise_for_status()
                         retry_after_raw = resp.headers.get("Retry-After")
                         delay = 0.4
                         if retry_after_raw and retry_after_raw.isdigit():
@@ -282,16 +349,33 @@ class EnvironmentalService:
     ) -> tuple[dict | None, dict | None, bool, str]:
         fetched_iso = fetched_at.isoformat() if fetched_at else datetime.now(UTC).isoformat()
         now = datetime.now(UTC)
-        if not _should_retry_weather(cached, now):
+        if self._weather_in_global_cooldown(now) or not _should_retry_weather(cached, now):
             return cached.get("aq"), cached.get("weather"), False, fetched_iso
 
         weather_retry_data: dict | None = None
+        cooldown = _WEATHER_RETRY_COOLDOWN_SECONDS
         try:
             weather_retry_data = await self._fetch_open_meteo(WEATHER_URL, weather_params)
         except (httpx.HTTPError, ValueError) as exc:
-            logger.warning("Open-Meteo weather retry failed: %s", _describe_upstream_error(exc))
-        self._update_cached_weather(db, cache_key, cached, weather_retry_data, now)
+            cooldown = self._record_weather_failure(exc, now)
+        self._update_cached_weather(db, cache_key, cached, weather_retry_data, now, cooldown)
         return cached.get("aq"), weather_retry_data, False, fetched_iso
+
+    async def _fetch_upstream_bundle(
+        self, aq_params: dict, weather_params: dict, skip_weather: bool
+    ) -> tuple[dict | BaseException, dict | BaseException | None]:
+        if skip_weather:
+            try:
+                aq_only = await self._fetch_open_meteo(AQ_URL, aq_params)
+            except (httpx.HTTPError, ValueError) as exc:
+                return exc, None
+            return aq_only, None
+        aq_res, weather_res = await asyncio.gather(
+            self._fetch_open_meteo(AQ_URL, aq_params),
+            self._fetch_open_meteo(WEATHER_URL, weather_params),
+            return_exceptions=True,
+        )
+        return aq_res, weather_res
 
     async def _get_raw_env_bundle(
         self,
@@ -320,11 +404,9 @@ class EnvironmentalService:
             "forecast_days": 2,
             "timezone": "auto",
         }
-        aq_res, weather_res = await asyncio.gather(
-            self._fetch_open_meteo(AQ_URL, aq_params),
-            self._fetch_open_meteo(WEATHER_URL, weather_params),
-            return_exceptions=True,
-        )
+        now_start = datetime.now(UTC)
+        skip_weather = self._weather_in_global_cooldown(now_start)
+        aq_res, weather_res = await self._fetch_upstream_bundle(aq_params, weather_params, skip_weather)
 
         if isinstance(aq_res, BaseException):
             if not isinstance(aq_res, (httpx.HTTPError, ValueError)):
@@ -337,16 +419,22 @@ class EnvironmentalService:
 
         now = datetime.now(UTC)
         weather_data: dict | None = None
+        cooldown = _WEATHER_RETRY_COOLDOWN_SECONDS
         if isinstance(weather_res, BaseException):
             if not isinstance(weather_res, (httpx.HTTPError, ValueError)):
                 raise weather_res
-            logger.warning("Open-Meteo weather fetch failed: %s", _describe_upstream_error(weather_res))
+            cooldown = self._record_weather_failure(weather_res, now)
         elif isinstance(weather_res, dict):
             weather_data = weather_res
 
         cache_payload: dict[str, object] = {"aq": aq_res, "weather": weather_data}
         if weather_data is None:
-            cache_payload["weather_retry_after"] = _weather_retry_after_iso(now)
+            retry_target = (
+                self._weather_rate_limited_until.isoformat()
+                if skip_weather and self._weather_rate_limited_until is not None
+                else _weather_retry_after_iso(now, cooldown)
+            )
+            cache_payload["weather_retry_after"] = retry_target
 
         fetched_iso = now.isoformat()
         self._set_cache(

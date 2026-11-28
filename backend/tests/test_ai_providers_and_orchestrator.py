@@ -233,3 +233,63 @@ async def test_gemini_400_and_cloudflare_400_open_circuit_immediately():
             await cf.generate_json("sys", "user")
         assert exc_cf.value.retryable is False
         assert cf.breaker.state == "open"
+
+
+@pytest.mark.asyncio
+async def test_gemini_504_bounded_retry_failover_and_thinking_config_selection():
+    # Flash passes thinking_budget=0; flash-lite omits thinking_config to avoid 400 INVALID_ARGUMENT.
+    flash_client = MagicMock()
+    flash_resp = MagicMock()
+    flash_resp.text = json.dumps({"reply": "Indoors today.", "action_items": ["Run HEPA"]})
+    flash_client.models.generate_content.return_value = flash_resp
+    gem_flash = GeminiProvider(
+        settings=Settings(_env_file=None, gemini_api_key="AIzaDummyKeyForUnitTest1234567890", gemini_model="gemini-3.5-flash"),  # type: ignore[call-arg]
+        client=flash_client,
+    )
+    await gem_flash.generate_json("sys", "user")
+    cfg_flash = flash_client.models.generate_content.call_args.kwargs["config"]
+    assert cfg_flash.thinking_config is not None
+    assert cfg_flash.thinking_config.thinking_budget == 0
+
+    lite_client = MagicMock()
+    lite_client.models.generate_content.return_value = flash_resp
+    gem_lite = GeminiProvider(
+        settings=Settings(_env_file=None, gemini_api_key="AIzaDummyKeyForUnitTest1234567890", gemini_model="gemini-3.5-flash-lite"),  # type: ignore[call-arg]
+        client=lite_client,
+    )
+    await gem_lite.generate_json("sys", "user")
+    cfg_lite = lite_client.models.generate_content.call_args.kwargs["config"]
+    assert cfg_lite.thinking_config is None
+
+    # 504 DEADLINE_EXCEEDED retries twice cleanly then fails over to Cloudflare
+    client_504 = MagicMock()
+    client_504.models.generate_content.side_effect = APIError(
+        504, {"error": {"message": "Deadline expired before operation could complete.", "status": "DEADLINE_EXCEEDED"}}, None
+    )
+    gem_504 = GeminiProvider(
+        settings=Settings(_env_file=None, gemini_api_key="AIzaDummyKeyForUnitTest1234567890"),  # type: ignore[call-arg]
+        client=client_504,
+    )
+    cf = MagicMock()
+    cf.name = "cloudflare"
+    cf.is_configured.return_value = True
+    cf.breaker.allow_request.return_value = True
+    cf.generate_json = AsyncMock(return_value={"reply": "Cloudflare handled fallback.", "action_items": ["Stay indoors"]})
+
+    orch = AIOrchestrator(gemini=gem_504, cloudflare=cf)
+    out = await orch.answer_assistant("Should I walk?", _mock_aq(), None, UserPreferencePayload())
+    assert client_504.models.generate_content.call_count == 2
+    assert out.intelligence_mode == "cloudflare"
+    assert "Cloudflare handled fallback." in out.reply
+
+    # 404 model not found does not retry
+    client_404 = MagicMock()
+    client_404.models.generate_content.side_effect = APIError(404, {"error": {"message": "NOT_FOUND"}}, None)
+    gem_404 = GeminiProvider(
+        settings=Settings(_env_file=None, gemini_api_key="AIzaDummyKeyForUnitTest1234567890"),  # type: ignore[call-arg]
+        client=client_404,
+    )
+    with pytest.raises(ProviderError) as exc404:
+        await gem_404.generate_json("sys", "user")
+    assert exc404.value.retryable is False
+    assert client_404.models.generate_content.call_count == 1

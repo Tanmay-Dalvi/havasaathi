@@ -81,7 +81,7 @@ class Settings(BaseSettings):
 
     # External API & security bounds
     external_api_timeout_seconds: float = Field(default=10.0, ge=1.0, le=30.0)
-    ai_timeout_seconds: float = Field(default=10.0, ge=2.0, le=45.0)
+    ai_timeout_seconds: float = Field(default=16.0, ge=2.0, le=45.0)
     air_quality_cache_ttl_seconds: int = Field(default=900, ge=60, le=7200)
     geocoding_cache_ttl_seconds: int = Field(default=86400, ge=300, le=604800)
     max_request_body_bytes: int = Field(default=65536, ge=1024, le=1048576)

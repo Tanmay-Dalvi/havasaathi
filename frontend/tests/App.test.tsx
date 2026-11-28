@@ -4,6 +4,8 @@ import { QueryClient, QueryClientProvider, onlineManager } from "@tanstack/react
 import { MemoryRouter } from "react-router-dom";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { AppRoutes } from "../src/App";
+import { AppErrorBoundary } from "../src/components/AppErrorBoundary";
+import { LocationMap } from "../src/components/LocationMap";
 import { resolveApiBaseUrl } from "../src/services/api";
 
 function mockFetchImplementation(url: string, init?: RequestInit) {
@@ -370,6 +372,42 @@ describe("HawaSaathi Frontend", () => {
     expect(toggle).toHaveAttribute("aria-expanded", "true");
     await user.keyboard("{Escape}");
     expect(toggle).toHaveAttribute("aria-expanded", "false");
+  });
+
+  it("renders LocationMap zone safely without HTML injection in Leaflet popup", async () => {
+    const user = userEvent.setup();
+    const { container } = render(
+      <LocationMap
+        latitude={28.61}
+        longitude={77.21}
+        locationName={'<img src=x onerror="alert(1)">'}
+        aqiLabel="Poor <script>bad</script>"
+      />
+    );
+    expect(screen.getByRole("region", { name: /Approximate modelled air-quality zone map/i })).toBeInTheDocument();
+    const zonePath = container.querySelector("path.leaflet-interactive");
+    expect(zonePath).not.toBeNull();
+    await user.click(zonePath!);
+    const popup = await screen.findByText(/Approximate modelled grid zone/i);
+    expect(popup.textContent).toContain('<img src=x onerror="alert(1)">');
+    expect(popup.textContent).toContain("Poor <script>bad</script>");
+    expect(popup.querySelector('img[src="x"]')).toBeNull();
+    expect(popup.querySelector("script")).toBeNull();
+  });
+
+  it("renders accessible error boundary recovery UI when a child throws", () => {
+    const errSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+    const Broken = () => {
+      throw new Error("Chunk failure");
+    };
+    render(
+      <AppErrorBoundary>
+        <Broken />
+      </AppErrorBoundary>
+    );
+    expect(screen.getByRole("alert")).toHaveTextContent(/Unable to load this view/i);
+    expect(screen.getByRole("button", { name: /Reload Application/i })).toBeInTheDocument();
+    errSpy.mockRestore();
   });
 
   it("resolves local proxy and HTTPS production API base URLs properly", () => {

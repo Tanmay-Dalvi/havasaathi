@@ -31,6 +31,15 @@ export function LocationMap({ latitude, longitude, locationName, aqiLabel }: Pro
       mapRef.current.setView([latitude, longitude], 11);
     }
 
+    const popupEl = document.createElement("div");
+    const titleEl = document.createElement("strong");
+    titleEl.textContent = locationName;
+    popupEl.appendChild(titleEl);
+    popupEl.appendChild(document.createElement("br"));
+    popupEl.appendChild(document.createTextNode(aqiLabel));
+    popupEl.appendChild(document.createElement("br"));
+    popupEl.appendChild(document.createTextNode("Approximate modelled grid zone"));
+
     const map = mapRef.current;
     const circle = L.circle([latitude, longitude], {
       radius: 4500,
@@ -40,7 +49,7 @@ export function LocationMap({ latitude, longitude, locationName, aqiLabel }: Pro
       weight: 2,
     })
       .addTo(map)
-      .bindPopup(`<strong>${locationName}</strong><br/>${aqiLabel}<br/>Approximate modelled grid zone`);
+      .bindPopup(popupEl);
 
     return () => {
       circle.remove();

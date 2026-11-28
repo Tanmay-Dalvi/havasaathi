@@ -1,4 +1,13 @@
 from dataclasses import dataclass
+from typing import TypedDict
+
+
+class IndicativeCPCBResult(TypedDict):
+    aqi: int | None
+    dominant_pollutant: str | None
+    sub_indices: dict[str, int]
+    sufficiency_met: bool
+    status_note: str
 
 
 @dataclass(frozen=True)
@@ -119,7 +128,7 @@ def compute_indicative_cpcb_aqi(
     averages_24h: dict[str, float | None],
     averages_8h: dict[str, float | None],
     valid_hours_count: int,
-) -> dict[str, object]:
+) -> IndicativeCPCBResult:
     """Compute an indicative CPCB AQI from available modelled/hourly pollutant averages.
 
     Per CPCB rules: official CPCB AQI requires >=3 pollutants (including PM2.5 or PM10),

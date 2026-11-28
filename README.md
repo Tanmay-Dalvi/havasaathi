@@ -55,10 +55,10 @@ Browser (React 19 + TypeScript + TanStack Query + Recharts + Leaflet + PWA)
   │  REST JSON (/api/v1/*)
   ▼
 FastAPI Gateway (Pydantic v2 + Rate Limiter + 65 KB Body Cap + CORS + Security Headers)
-  ├──► Environmental Service ──► SQLite TTL Cache ──► Open-Meteo AQ / Weather / Geocoding
+  ├──► Environmental Service ──► Persistent TTL Cache (SQLite / PostgreSQL) ──► Open-Meteo AQ / Weather / Geocoding
   ├──► CPCB Indicative Calculator & WHO 2021 Threshold Evaluator
   ├──► Impact Engine (UK DESNZ/DEFRA Factors + Smog Health Overrides)
-  ├──► SQLite Persistence (Locations, Preferences, Routines, Impact, Community)
+  ├──► Persistent Storage (SQLite local / Neon PostgreSQL cloud: Locations, Preferences, Routines, Impact, Community)
   └──► AI Orchestrator (Minimal Non-Sensitive Context)
          ├── 1. Google Gemini (google-genai SDK, Circuit Breaker)
          ├── 2. Cloudflare Workers AI (OpenAI-compatible REST, Circuit Breaker)
@@ -72,7 +72,7 @@ For full architectural details, see [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)
 ## 4. Technology Stack
 
 - **Frontend:** React 19, TypeScript (strict), Vite 6, Tailwind CSS v4, TanStack Query, React Router 7, Recharts, Leaflet, Zod, Lucide Icons
-- **Backend:** Python 3.13, FastAPI, Pydantic v2, SQLAlchemy 2, SQLite (WAL mode), HTTPX, `google-genai`
+- **Backend:** Python 3.13, FastAPI, Pydantic v2, SQLAlchemy 2, SQLite (WAL mode) / PostgreSQL (`psycopg` v3), HTTPX, `google-genai`
 - **Quality & Testing:** Pytest + `pytest-cov`, Ruff, Vitest + React Testing Library, ESLint (`jsx-a11y`), Playwright, `pip-audit`, `npm audit`
 
 ---
@@ -145,9 +145,9 @@ If neither `GEMINI_API_KEY` nor Cloudflare credentials are set—or if both exte
 ## 8. Database & Local Execution
 
 ### Database Setup
-The SQLite schema (`saved_locations`, `user_preferences`, `daily_routines`, `routine_activities`, `impact_records`, `community_challenges`, `community_participation`, `environmental_cache`) initializes automatically on backend startup or manually via:
+The relational schema (`saved_locations`, `user_preferences`, `daily_routines`, `routine_activities`, `impact_records`, `community_challenges`, `community_participation`, `environmental_cache`) works with both SQLite (local dev) and PostgreSQL/Neon (`DATABASE_URL`), initializing automatically on backend startup or manually via:
 ```bash
-cd backend && .venv/bin/python -c "from app.database.session import SessionLocal, init_db; from app.services.seed import seed_initial_data; init_db(); db=SessionLocal(); seed_initial_data(db); db.close()"
+cd backend && .venv/bin/python -m app.database.init_db
 ```
 Relative `sqlite:///./...` paths in `DATABASE_URL` resolve consistently relative to the repository root.
 

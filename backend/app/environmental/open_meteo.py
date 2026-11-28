@@ -1,3 +1,4 @@
+import asyncio
 import json
 import logging
 from datetime import UTC, datetime, timedelta
@@ -6,6 +7,13 @@ import httpx
 from sqlalchemy.orm import Session
 
 from app.core.config import Settings, get_settings
+from app.environmental.advisory import (
+    WHO_24H_GUIDELINES,
+    _build_recommendations,
+    _dispersion_note,
+    _mean_non_null,
+    analyze_clean_air_windows,
+)
 from app.environmental.cpcb import compute_indicative_cpcb_aqi
 from app.environmental.summary_builder import (
     build_pollutant_readings,
@@ -17,23 +25,26 @@ from app.models.entities import EnvironmentalCache
 from app.schemas.air_quality import (
     AirQualityForecastResponse,
     AirQualitySummaryResponse,
-    CleanAirWindow,
     HourlyAirPoint,
     ProvenanceMetadata,
     WeatherSnapshot,
 )
 from app.schemas.features import LocationCandidate, LocationSearchResponse
 
-logger = logging.getLogger("hawasaathi.environmental")
+__all__ = [
+    "AQ_URL",
+    "WEATHER_URL",
+    "GEOCODE_URL",
+    "WHO_24H_GUIDELINES",
+    "_build_recommendations",
+    "_dispersion_note",
+    "_mean_non_null",
+    "_round_coord",
+    "analyze_clean_air_windows",
+    "EnvironmentalService",
+]
 
-WHO_24H_GUIDELINES: dict[str, float] = {
-    "pm2_5": 15.0,
-    "pm10": 45.0,
-    "no2": 25.0,
-    "o3": 100.0,  # 8-hr daily max
-    "so2": 40.0,
-    "co": 4000.0,  # 4 mg/m3 = 4000 ug/m3
-}
+logger = logging.getLogger("hawasaathi.environmental")
 
 AQ_URL = "https://air-quality-api.open-meteo.com/v1/air-quality"
 WEATHER_URL = "https://api.open-meteo.com/v1/forecast"
@@ -45,172 +56,48 @@ def _round_coord(val: float) -> float:
     return round(val, 2)
 
 
-def _mean_non_null(values: list[float | None]) -> float | None:
-    clean = [v for v in values if v is not None]
-    if not clean:
-        return None
-    return round(sum(clean) / len(clean), 2)
+def _ensure_utc(dt: datetime) -> datetime:
+    return dt if dt.tzinfo is not None else dt.replace(tzinfo=UTC)
 
 
-def _dispersion_note(wind_kmh: float | None, humidity_pct: float | None, temp_c: float | None) -> str:
-    if wind_kmh is None:
-        return "Meteorological dispersion data unavailable."
-    if wind_kmh < 6.0 and (temp_c is not None and temp_c <= 18.0):
-        return (
-            f"Low wind ({wind_kmh:.1f} km/h) and cool air ({temp_c:.1f}°C) increase winter "
-            "surface inversion risk, trapping pollutants near ground level."
-        )
-    if wind_kmh < 8.0:
-        return f"Light winds ({wind_kmh:.1f} km/h) provide limited pollution dispersion."
-    if humidity_pct is not None and humidity_pct >= 80.0:
-        return (
-            f"High relative humidity ({humidity_pct:.0f}%) with {wind_kmh:.1f} km/h wind can "
-            "worsen winter haze and aerosol accumulation."
-        )
-    return f"Moderate-to-brisk wind ({wind_kmh:.1f} km/h) assists pollutant dispersion."
-
-
-def _build_recommendations(severity: str, pm2_5: float | None, wind_kmh: float | None) -> tuple[list[str], str]:
-    if severity in ("severe", "very_poor") or (pm2_5 is not None and pm2_5 >= 120):
-        return (
-            [
-                "Avoid outdoor jogging, brisk walks, and prolonged outdoor exertion.",
-                "Keep exterior doors and windows closed during peak smog hours; run HEPA filtration if available.",
-                "If outdoor travel is unavoidable, wear a properly fitted N95/FFP2 respirator.",
-                "Switch outdoor school or family workouts to low-dust indoor spaces.",
-            ],
-            "High health risk: children, older adults, pregnant individuals, and people with asthma or heart/lung disease should stay indoors as much as possible.",
-        )
-    if severity == "poor" or (pm2_5 is not None and pm2_5 >= 60):
-        return (
-            [
-                "Reduce prolonged or vigorous outdoor exertion, especially near traffic corridors.",
-                "Prefer public transit or carpooling over walking/cycling along busy roads.",
-                "Keep kitchen exhaust running while cooking and delay window opening until cleaner afternoon hours.",
-            ],
-            "Elevated pollution: sensitive groups may experience respiratory irritation; monitor symptoms and limit outdoor intensity.",
-        )
-    if severity == "moderate" or (pm2_5 is not None and pm2_5 >= 30):
-        return (
-            [
-                "Prefer low-traffic routes and schedule outdoor errands during lower-PM2.5 windows.",
-                "Briefly cross-ventilate indoors only when outdoor PM2.5 dips below indoor smoke sources.",
-                "Sensitive family members should carry prescribed inhalers and watch for throat/eye irritation.",
-            ],
-            "Moderate pollution: generally tolerable for brief errands, though sensitive groups should pace vigorous outdoor exercise.",
-        )
-    if severity == "unavailable":
-        return (
-            [
-                "Live air-quality telemetry is currently unreachable; avoid assuming outdoor air is clean during winter mornings/evenings.",
-                "Use indoor kitchen exhaust while cooking and check local advisories before strenuous outdoor activity.",
-            ],
-            "Data unavailable: apply precautionary exposure limits if visible haze or smoke odor is present.",
-        )
-    wind_tip = (
-        "Good window for brief natural cross-ventilation."
-        if wind_kmh is None or wind_kmh >= 6.0
-        else "Ventilate briefly, as calm winds can still allow local traffic buildup."
+def _unavailable_summary(
+    location_name: str, country_code: str | None, latitude: float, longitude: float, fetched_iso: str
+) -> AirQualitySummaryResponse:
+    recs, advisory = _build_recommendations("unavailable", None, None)
+    return AirQualitySummaryResponse(
+        location_name=location_name,
+        country_code=country_code,
+        latitude=_round_coord(latitude),
+        longitude=_round_coord(longitude),
+        primary_aqi=None,
+        primary_aqi_label="Unavailable",
+        primary_aqi_scale="unavailable",
+        us_aqi=None,
+        european_aqi=None,
+        cpcb_indicative_aqi=None,
+        cpcb_status_note="Live Open-Meteo environmental telemetry could not be reached and no cached snapshot exists.",
+        severity="unavailable",
+        dominant_pollutant=None,
+        pollutants=[],
+        weather=WeatherSnapshot(dispersion_note="Weather data unavailable."),
+        recommendations=recs,
+        safety_advisory=advisory,
+        provenance=ProvenanceMetadata(
+            source_name="Open-Meteo Air Quality API (unreachable)",
+            source_type="unavailable",
+            scale="none",
+            observation_timestamp=None,
+            fetched_at=fetched_iso,
+            is_stale=True,
+            freshness_label="Unavailable — live API unreachable",
+            methodology="No modelled readings fabricated during outage.",
+            limitations="External API unavailable and no local cached snapshot found for coordinates.",
+        ),
     )
-    return (
-        [
-            "Conditions are comparatively favorable for routine outdoor walks and errands.",
-            wind_tip,
-            "Continue low-emission transit choices to keep neighborhood exposure down.",
-        ],
-        "Lower relative pollution today; individuals with severe respiratory sensitivity should still listen to symptoms.",
-    )
-
-
-def analyze_clean_air_windows(
-    hourly_points: list[HourlyAirPoint],
-    current_iso: str | None = None,
-) -> tuple[list[CleanAirWindow], str]:
-    """Analyze forecast hours to identify relatively cleaner 2-hour windows.
-
-    Never invents windows when forecast data is missing, and never claims low
-    relative values guarantee safety during hazardous episodes.
-    """
-    future_points = [p for p in hourly_points if p.is_forecast and p.pm2_5 is not None]
-    if len(future_points) < 2:
-        return [], "Insufficient hourly PM2.5 forecast points to determine clean-air windows."
-
-    # Limit analysis to next 24 forecast hours so suggestions stay actionable.
-    window_candidates: list[tuple[float, CleanAirWindow]] = []
-    horizon = future_points[:24]
-    for idx in range(len(horizon) - 1):
-        p1, p2 = horizon[idx], horizon[idx + 1]
-        if p1.pm2_5 is None or p2.pm2_5 is None:
-            continue
-        pm25_avg = round((p1.pm2_5 + p2.pm2_5) / 2.0, 1)
-        pm10_vals = [v for v in (p1.pm10, p2.pm10) if v is not None]
-        pm10_avg = round(sum(pm10_vals) / len(pm10_vals), 1) if pm10_vals else None
-        aqi_vals = [v for v in (p1.us_aqi, p2.us_aqi) if v is not None]
-        aqi_avg = int(round(sum(aqi_vals) / len(aqi_vals))) if aqi_vals else None
-
-        if pm25_avg >= 120 or (aqi_avg is not None and aqi_avg >= 200):
-            suitability = "avoid_outdoor_exertion"
-            reason = (
-                f"Forecast PM2.5 remains high (~{pm25_avg} ug/m3); even the lowest window is unsafe for "
-                "strenuous outdoor exercise."
-            )
-            activities = ["Essential sheltered transit only", "Short N95-protected errands if unavoidable"]
-            alternative = "Indoor stretching, yoga, or air-filtered indoor family play."
-        elif pm25_avg >= 55 or (aqi_avg is not None and aqi_avg >= 125):
-            suitability = "caution_only"
-            reason = (
-                f"Relatively lower afternoon/midday dispersion dip (~{pm25_avg} ug/m3 PM2.5), though still "
-                "above WHO 24-hour guideline (15 ug/m3)."
-            )
-            activities = ["Brief 15-20 min essential errands", "Short cross-ventilation if indoors is smokier"]
-            alternative = "Keep vigorous cardio indoors; sensitive groups stay indoors."
-        else:
-            suitability = "relatively_better"
-            reason = f"Lowest projected PM2.5 window (~{pm25_avg} ug/m3) in the 24-hour forecast."
-            activities = ["Morning/daytime walk", "School commute", "Brief home ventilation", "Outdoor errands"]
-            alternative = "Prefer low-traffic parks away from arterial roads."
-
-        disclaimer = (
-            "Relative planning suggestion from CAMS hourly forecast, not a safety guarantee. "
-            "Sensitive individuals should monitor local conditions."
-        )
-        window = CleanAirWindow(
-            start_time=p1.timestamp,
-            end_time=p2.timestamp,
-            expected_pm2_5_avg=pm25_avg,
-            expected_pm10_avg=pm10_avg,
-            expected_aqi_avg=aqi_avg,
-            suitability=suitability,  # type: ignore[arg-type]
-            reason=reason,
-            recommended_activities=activities,
-            alternative_activity=alternative,
-            disclaimer=disclaimer,
-        )
-        window_candidates.append((pm25_avg, window))
-
-    if not window_candidates:
-        return [], "Forecast values contained gaps; unable to compute clean-air windows."
-
-    window_candidates.sort(key=lambda item: item[0])
-    selected: list[CleanAirWindow] = []
-    seen_starts: set[str] = set()
-    for _score, win in window_candidates:
-        if win.start_time in seen_starts:
-            continue
-        selected.append(win)
-        seen_starts.add(win.start_time)
-        if len(selected) >= 3:
-            break
-
-    status_msg = (
-        f"Identified {len(selected)} lowest-PM2.5 forecast windows from next 24h CAMS data "
-        f"(reference time: {current_iso or 'forecast start'})."
-    )
-    return selected, status_msg
 
 
 class EnvironmentalService:
-    """External environmental data orchestrator with SQLite TTL caching and honest fallbacks."""
+    """External environmental data orchestrator with persistent TTL caching and honest fallbacks."""
 
     def __init__(self, settings: Settings | None = None) -> None:
         self.settings = settings or get_settings()
@@ -224,14 +111,8 @@ class EnvironmentalService:
         except json.JSONDecodeError:
             return None, False, None
         now = datetime.now(UTC)
-        expires = entry.expires_at
-        if expires.tzinfo is None:
-            expires = expires.replace(tzinfo=UTC)
-        fetched = entry.fetched_at
-        if fetched.tzinfo is None:
-            fetched = fetched.replace(tzinfo=UTC)
-        is_stale = now > expires
-        return payload, is_stale, fetched
+        is_stale = now > _ensure_utc(entry.expires_at)
+        return payload, is_stale, _ensure_utc(entry.fetched_at)
 
     def _set_cache(self, db: Session, cache_key: str, payload: dict, source: str, ttl_seconds: int) -> None:
         now = datetime.now(UTC)
@@ -331,48 +212,46 @@ class EnvironmentalService:
             fetched_iso = fetched_at.isoformat() if fetched_at else datetime.now(UTC).isoformat()
             return cached.get("aq"), cached.get("weather"), False, fetched_iso
 
-        try:
-            aq_data = await self._fetch_open_meteo(
-                AQ_URL,
-                {
-                    "latitude": rlat,
-                    "longitude": rlon,
-                    "current": "pm2_5,pm10,carbon_monoxide,nitrogen_dioxide,sulphur_dioxide,ozone,us_aqi,european_aqi",
-                    "hourly": "pm2_5,pm10,nitrogen_dioxide,ozone,carbon_monoxide,sulphur_dioxide,us_aqi,european_aqi",
-                    "past_days": 1,
-                    "forecast_days": 2,
-                    "timezone": "auto",
-                },
-            )
-            weather_data: dict | None = None
-            try:
-                weather_data = await self._fetch_open_meteo(
-                    WEATHER_URL,
-                    {
-                        "latitude": rlat,
-                        "longitude": rlon,
-                        "current": "temperature_2m,relative_humidity_2m,wind_speed_10m",
-                        "timezone": "auto",
-                    },
-                )
-            except (httpx.HTTPError, ValueError):
-                weather_data = None
+        aq_params = {
+            "latitude": rlat,
+            "longitude": rlon,
+            "current": "pm2_5,pm10,carbon_monoxide,nitrogen_dioxide,sulphur_dioxide,ozone,us_aqi,european_aqi",
+            "hourly": "pm2_5,pm10,nitrogen_dioxide,ozone,carbon_monoxide,sulphur_dioxide,us_aqi,european_aqi",
+            "past_days": 1,
+            "forecast_days": 2,
+            "timezone": "auto",
+        }
+        weather_params = {
+            "latitude": rlat,
+            "longitude": rlon,
+            "current": "temperature_2m,relative_humidity_2m,wind_speed_10m",
+            "timezone": "auto",
+        }
+        aq_res, weather_res = await asyncio.gather(
+            self._fetch_open_meteo(AQ_URL, aq_params),
+            self._fetch_open_meteo(WEATHER_URL, weather_params),
+            return_exceptions=True,
+        )
 
-            fetched_iso = datetime.now(UTC).isoformat()
-            self._set_cache(
-                db,
-                cache_key,
-                {"aq": aq_data, "weather": weather_data},
-                "open-meteo-aq",
-                self.settings.air_quality_cache_ttl_seconds,
-            )
-            return aq_data, weather_data, False, fetched_iso
-        except (httpx.HTTPError, ValueError) as exc:
-            logger.warning("Open-Meteo AQ fetch failed: %s", type(exc).__name__)
+        if isinstance(aq_res, BaseException):
+            if not isinstance(aq_res, (httpx.HTTPError, ValueError)):
+                raise aq_res
+            logger.warning("Air quality upstream fetch failed: %s", type(aq_res).__name__)
             if cached is not None:
                 fetched_iso = fetched_at.isoformat() if fetched_at else datetime.now(UTC).isoformat()
                 return cached.get("aq"), cached.get("weather"), True, fetched_iso
             return None, None, True, datetime.now(UTC).isoformat()
+
+        weather_data: dict | None = weather_res if isinstance(weather_res, dict) else None
+        fetched_iso = datetime.now(UTC).isoformat()
+        self._set_cache(
+            db,
+            cache_key,
+            {"aq": aq_res, "weather": weather_data},
+            "open-meteo-aq",
+            self.settings.air_quality_cache_ttl_seconds,
+        )
+        return aq_res, weather_data, False, fetched_iso
 
     async def get_air_quality_summary(
         self,
@@ -383,53 +262,21 @@ class EnvironmentalService:
         country_code: str | None = None,
     ) -> AirQualitySummaryResponse:
         aq_raw, weather_raw, is_stale, fetched_iso = await self._get_raw_env_bundle(db, latitude, longitude)
-
         if aq_raw is None:
-            recs, advisory = _build_recommendations("unavailable", None, None)
-            return AirQualitySummaryResponse(
-                location_name=location_name,
-                country_code=country_code,
-                latitude=_round_coord(latitude),
-                longitude=_round_coord(longitude),
-                primary_aqi=None,
-                primary_aqi_label="Unavailable",
-                primary_aqi_scale="unavailable",
-                us_aqi=None,
-                european_aqi=None,
-                cpcb_indicative_aqi=None,
-                cpcb_status_note="External air-quality provider unreachable and no cached snapshot exists.",
-                severity="unavailable",
-                dominant_pollutant=None,
-                pollutants=[],
-                weather=WeatherSnapshot(dispersion_note="Weather data unavailable."),
-                recommendations=recs,
-                safety_advisory=advisory,
-                provenance=ProvenanceMetadata(
-                    source_name="Open-Meteo Air Quality API (unreachable)",
-                    source_type="unavailable",
-                    scale="none",
-                    observation_timestamp=None,
-                    fetched_at=fetched_iso,
-                    is_stale=True,
-                    freshness_label="Unavailable — live API unreachable",
-                    methodology="No live or cached environmental reading available; no values fabricated.",
-                    limitations="External network request failed and no cached snapshot was found.",
-                ),
-            )
+            return _unavailable_summary(location_name, country_code, latitude, longitude, fetched_iso)
 
         current = aq_raw.get("current") or {}
         hourly = aq_raw.get("hourly") or {}
         times: list[str] = hourly.get("time") or []
         obs_time = current.get("time")
 
-        # Determine trailing 24h and 8h slices relative to current observation time
         curr_idx = times.index(obs_time) if obs_time in times else max(0, min(len(times) - 1, 24))
         start_24 = max(0, curr_idx - 23)
         start_8 = max(0, curr_idx - 7)
 
         def _slice(key: str, start: int) -> list[float | None]:
             arr = hourly.get(key) or []
-            return arr[start : curr_idx + 1] if arr else []
+            return [arr[i] if i < len(arr) else None for i in range(start, curr_idx + 1)]
 
         avg_24h = {
             "pm2_5": _mean_non_null(_slice("pm2_5", start_24)),
@@ -446,20 +293,15 @@ class EnvironmentalService:
 
         us_aqi = int(current["us_aqi"]) if current.get("us_aqi") is not None else None
         eu_aqi = int(current["european_aqi"]) if current.get("european_aqi") is not None else None
-        cpcb_aqi_raw = cpcb_result["aqi"]
-        cpcb_aqi = int(cpcb_aqi_raw) if isinstance(cpcb_aqi_raw, int) else None
+        cpcb_aqi = cpcb_result["aqi"]
 
         primary_aqi, severity, primary_label, primary_scale = resolve_primary_aqi(
             country_code, us_aqi, cpcb_aqi
         )
-        sub_indices: dict[str, int] = cpcb_result["sub_indices"]  # type: ignore[assignment]
-        pollutants = build_pollutant_readings(current, sub_indices, WHO_24H_GUIDELINES)
+        pollutants = build_pollutant_readings(current, cpcb_result["sub_indices"], WHO_24H_GUIDELINES)
         weather = build_weather_snapshot(weather_raw, _dispersion_note)
-
         pm25_val = float(current["pm2_5"]) if current.get("pm2_5") is not None else None
         recs, advisory = _build_recommendations(severity, pm25_val, weather.wind_speed_kmh)
-        dominant_raw = cpcb_result["dominant_pollutant"]
-        dominant_pollutant = str(dominant_raw) if dominant_raw is not None else None
 
         return AirQualitySummaryResponse(
             location_name=location_name,
@@ -472,9 +314,9 @@ class EnvironmentalService:
             us_aqi=us_aqi,
             european_aqi=eu_aqi,
             cpcb_indicative_aqi=cpcb_aqi,
-            cpcb_status_note=str(cpcb_result["status_note"]),
+            cpcb_status_note=cpcb_result["status_note"],
             severity=severity,
-            dominant_pollutant=dominant_pollutant,
+            dominant_pollutant=cpcb_result["dominant_pollutant"],
             pollutants=pollutants,
             weather=weather,
             recommendations=recs,
@@ -528,20 +370,19 @@ class EnvironmentalService:
         start_idx = max(0, curr_idx - 12)
         end_idx = min(len(times), curr_idx + 25)
 
-        points: list[HourlyAirPoint] = []
-        for idx in range(start_idx, end_idx):
-            points.append(
-                HourlyAirPoint(
-                    timestamp=times[idx],
-                    pm2_5=pm25_arr[idx] if idx < len(pm25_arr) else None,
-                    pm10=pm10_arr[idx] if idx < len(pm10_arr) else None,
-                    no2=no2_arr[idx] if idx < len(no2_arr) else None,
-                    o3=o3_arr[idx] if idx < len(o3_arr) else None,
-                    us_aqi=int(us_arr[idx]) if idx < len(us_arr) and us_arr[idx] is not None else None,
-                    european_aqi=int(eu_arr[idx]) if idx < len(eu_arr) and eu_arr[idx] is not None else None,
-                    is_forecast=idx >= curr_idx,
-                )
+        points = [
+            HourlyAirPoint(
+                timestamp=times[idx],
+                pm2_5=pm25_arr[idx] if idx < len(pm25_arr) else None,
+                pm10=pm10_arr[idx] if idx < len(pm10_arr) else None,
+                no2=no2_arr[idx] if idx < len(no2_arr) else None,
+                o3=o3_arr[idx] if idx < len(o3_arr) else None,
+                us_aqi=int(us_arr[idx]) if idx < len(us_arr) and us_arr[idx] is not None else None,
+                european_aqi=int(eu_arr[idx]) if idx < len(eu_arr) and eu_arr[idx] is not None else None,
+                is_forecast=idx >= curr_idx,
             )
+            for idx in range(start_idx, end_idx)
+        ]
 
         windows, window_msg = analyze_clean_air_windows(points, current_iso=current_time)
         return AirQualityForecastResponse(

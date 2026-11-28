@@ -1,9 +1,31 @@
+from typing import Literal, cast
+
 from fastapi import HTTPException, status
 from sqlalchemy import select
 from sqlalchemy.orm import Session, selectinload
 
 from app.models.entities import DailyRoutine, RoutineActivity
+from app.schemas.air_quality import IntelligenceMode
 from app.schemas.features import DailyRoutineOut, RoutineActivitySchema
+
+RoutinePeriod = Literal["morning", "afternoon", "evening"]
+SafetyPriority = Literal["normal", "caution", "high_alert"]
+
+_VALID_MODES: tuple[str, ...] = ("gemini", "cloudflare", "deterministic")
+_VALID_PERIODS: tuple[str, ...] = ("morning", "afternoon", "evening")
+_VALID_PRIORITIES: tuple[str, ...] = ("normal", "caution", "high_alert")
+
+
+def _narrow_mode(raw: str) -> IntelligenceMode:
+    return cast(IntelligenceMode, raw) if raw in _VALID_MODES else "deterministic"
+
+
+def _narrow_period(raw: str) -> RoutinePeriod:
+    return cast(RoutinePeriod, raw) if raw in _VALID_PERIODS else "morning"
+
+
+def _narrow_priority(raw: str) -> SafetyPriority:
+    return cast(SafetyPriority, raw) if raw in _VALID_PRIORITIES else "normal"
 
 
 def serialize_routine(row: DailyRoutine) -> DailyRoutineOut:
@@ -14,7 +36,7 @@ def serialize_routine(row: DailyRoutine) -> DailyRoutineOut:
         city=row.city,
         aqi_context=row.aqi_context,
         aqi_scale=row.aqi_scale,
-        intelligence_mode=row.intelligence_mode,  # type: ignore[arg-type]
+        intelligence_mode=_narrow_mode(row.intelligence_mode),
         safety_override_applied=False,
         summary=row.summary,
         created_at=row.created_at.isoformat() if row.created_at else None,
@@ -22,12 +44,12 @@ def serialize_routine(row: DailyRoutine) -> DailyRoutineOut:
             RoutineActivitySchema(
                 id=act.id,
                 time_slot=act.time_slot,
-                period=act.period,  # type: ignore[arg-type]
+                period=_narrow_period(act.period),
                 title=act.title,
                 recommendation=act.recommendation,
                 rationale=act.rationale,
                 indoor_alternative=act.indoor_alternative,
-                safety_priority=act.safety_priority,  # type: ignore[arg-type]
+                safety_priority=_narrow_priority(act.safety_priority),
                 completed=act.completed,
             )
             for act in row.activities

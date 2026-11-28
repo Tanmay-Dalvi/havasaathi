@@ -1,8 +1,13 @@
+import asyncio
+from unittest.mock import patch
+
+import httpx
 import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy.orm import Session
 
 from app.core.security import SlidingWindowRateLimiter
+from app.environmental.open_meteo import AQ_URL, EnvironmentalService
 from app.environmental.summary_builder import resolve_primary_aqi
 from app.providers.base import extract_json_object
 from app.schemas.features import (
@@ -13,6 +18,7 @@ from app.schemas.features import (
     UserPreferencePayload,
 )
 from app.services import location_service, preferences_service, routine_service
+from tests.conftest import sample_open_meteo_aq
 
 
 def test_preferences_parse_malformed_equipment_and_location_context(db_session: Session):
@@ -154,3 +160,62 @@ def test_routes_keep_preferences_defaults_typed(client: TestClient):
     assert res.status_code == 200
     payload = UserPreferencePayload(**res.json())
     assert payload.preferred_city == "Delhi"
+
+
+def test_corrupted_db_literals_safely_narrow_without_type_ignore(db_session: Session):
+    pref_row = preferences_service.get_or_create_preference_row(db_session)
+    pref_row.budget_preference = "unexpected_legacy_value"
+    db_session.commit()
+    loaded = preferences_service.load_preferences(db_session)
+    assert loaded.budget_preference == "low"
+
+    saved = routine_service.save_routine(
+        db_session,
+        DailyRoutineOut(
+            title="Literal Narrow Check",
+            city="Delhi",
+            aqi_context=180,
+            aqi_scale="us_aqi",
+            intelligence_mode="deterministic",
+            summary="Check",
+            activities=[
+                RoutineActivitySchema(
+                    time_slot="08:00",
+                    period="morning",
+                    title="Slot",
+                    recommendation="Stay safe indoors.",
+                    rationale="High PM",
+                    indoor_alternative="Yoga",
+                )
+            ],
+        ),
+    )
+    listed = routine_service.list_routines(db_session)
+    assert any(r.id == saved.id for r in listed)
+    assert routine_service._narrow_mode("unknown") == "deterministic"
+    assert routine_service._narrow_period("night") == "morning"
+    assert routine_service._narrow_priority("critical") == "normal"
+
+
+@pytest.mark.asyncio
+async def test_concurrent_env_fetch_survives_partial_weather_failure(db_session: Session):
+    service = EnvironmentalService()
+    aq_payload = sample_open_meteo_aq(pm25=120.0, us_aqi=185)
+    started_urls: list[str] = []
+    weather_started = asyncio.Event()
+
+    async def _concurrent_fetch(url: str, _params: dict) -> dict:
+        started_urls.append(url)
+        if url == AQ_URL:
+            # Yield until the weather request has also been scheduled concurrently.
+            await asyncio.wait_for(weather_started.wait(), timeout=1.0)
+            return aq_payload
+        weather_started.set()
+        raise httpx.TimeoutException("weather down")
+
+    with patch.object(service, "_fetch_open_meteo", side_effect=_concurrent_fetch):
+        res = await service.get_air_quality_summary(db_session, "Delhi", 28.61, 77.21, "IN")
+        assert len(started_urls) == 2
+        assert res.primary_aqi is not None
+        assert res.weather.dispersion_note == "Meteorological dispersion data unavailable."
+

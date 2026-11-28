@@ -10,8 +10,7 @@ from app.api.v1.routes import router as v1_router
 from app.core.config import get_settings
 from app.core.logging import configure_logging
 from app.core.security import SecurityAndSizeLimitMiddleware
-from app.database.session import SessionLocal, init_db
-from app.services.seed import seed_initial_data
+from app.database.init_db import bootstrap_database
 
 
 def create_app() -> FastAPI:
@@ -28,12 +27,7 @@ def create_app() -> FastAPI:
         # Bounded retry accommodates Neon free-tier compute wakeup on cold start.
         for attempt in range(1, 4):
             try:
-                init_db()
-                db = SessionLocal()
-                try:
-                    seed_initial_data(db)
-                finally:
-                    db.close()
+                bootstrap_database()
                 break
             except SQLAlchemyError as exc:
                 logger.warning("Database initialization attempt %s failed (%s)", attempt, type(exc).__name__)

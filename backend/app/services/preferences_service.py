@@ -1,5 +1,6 @@
 import json
 from dataclasses import dataclass
+from typing import Literal, cast
 
 from sqlalchemy import select
 from sqlalchemy.orm import Session
@@ -7,7 +8,13 @@ from sqlalchemy.orm import Session
 from app.models.entities import UserPreference
 from app.schemas.features import RoutineGenerateRequest, UserPreferencePayload
 
+BudgetLevel = Literal["zero_cost", "low", "moderate", "flexible"]
+_VALID_BUDGETS: tuple[str, ...] = ("zero_cost", "low", "moderate", "flexible")
 _DEFAULT_EQUIPMENT = ["exhaust_fan"]
+
+
+def _narrow_budget(raw: str) -> BudgetLevel:
+    return cast(BudgetLevel, raw) if raw in _VALID_BUDGETS else "low"
 
 
 @dataclass(frozen=True)
@@ -45,7 +52,7 @@ def serialize_preferences(row: UserPreference) -> UserPreferencePayload:
         exercise_habit=row.exercise_habit,
         home_ventilation=row.home_ventilation,
         household_equipment=_parse_equipment(row.household_equipment_json),
-        budget_preference=row.budget_preference,  # type: ignore[arg-type]
+        budget_preference=_narrow_budget(row.budget_preference),
         vulnerability_note=row.vulnerability_note,
     )
 

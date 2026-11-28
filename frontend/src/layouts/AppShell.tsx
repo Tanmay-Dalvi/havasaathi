@@ -1,4 +1,4 @@
-import { useState, type ReactNode } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import { NavLink } from "react-router-dom";
 import {
   Activity,
@@ -36,6 +36,17 @@ export function AppShell({ children }: { children: ReactNode }) {
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
   const { browserOnline, backendReachable, backendChecking, activeMode } = useSystemStatus();
 
+  useEffect(() => {
+    if (!mobileNavOpen) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") {
+        setMobileNavOpen(false);
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [mobileNavOpen]);
+
   const modeLabel =
     activeMode === "gemini"
       ? "AI Mode: Gemini"
@@ -58,6 +69,7 @@ export function AppShell({ children }: { children: ReactNode }) {
               className="inline-flex items-center justify-center rounded-lg border border-[#d5dfd7] p-2 text-[#14452f] lg:hidden"
               aria-label={mobileNavOpen ? "Close navigation menu" : "Open navigation menu"}
               aria-expanded={mobileNavOpen}
+              aria-controls="primary-navigation"
             >
               {mobileNavOpen ? <X className="h-5 w-5" /> : <Menu className="h-5 w-5" />}
             </button>
@@ -112,7 +124,15 @@ export function AppShell({ children }: { children: ReactNode }) {
       </header>
 
       <div className="mx-auto flex max-w-7xl gap-6 px-4 py-6 sm:px-6">
+        {mobileNavOpen && (
+          <div
+            aria-hidden="true"
+            onClick={() => setMobileNavOpen(false)}
+            className="fixed inset-0 z-30 bg-black/25 lg:hidden"
+          />
+        )}
         <aside
+          id="primary-navigation"
           aria-label="Primary Navigation"
           className={`${
             mobileNavOpen ? "fixed inset-y-0 left-0 z-40 w-64 bg-white p-4 shadow-xl" : "hidden"

@@ -1,5 +1,9 @@
+from typing import Literal
+
 from app.calculations.factors import TRANSPORT_FACTORS
 from app.schemas.features import MobilityCompareResponse, MobilityOptionOut
+
+SafetyStatus = Literal["recommended", "caution", "avoid_due_to_smog"]
 
 
 def _effective_g_per_pkm(mode: str) -> float:
@@ -26,6 +30,33 @@ def calculate_avoided_emissions_g(
     return round(max(0.0, avoided), 1)
 
 
+def _assess_mode_safety(mode: str, smog_override: bool, caution_air: bool) -> tuple[SafetyStatus, str]:
+    if mode in ("walking", "cycling"):
+        if smog_override:
+            return (
+                "avoid_due_to_smog",
+                "Safety override active: do NOT walk or cycle long distances during poor/severe smog; "
+                "increased breathing rate raises PM2.5 inhalation dose.",
+            )
+        if caution_air:
+            return (
+                "caution",
+                "Moderate/elevated smog: keep active travel short, avoid arterial roads, or wear a "
+                "well-fitted N95 mask.",
+            )
+        return ("recommended", "Comparatively favorable air quality for active travel along low-traffic streets.")
+
+    if mode == "two_wheeler":
+        if smog_override:
+            return ("caution", "Open-air exposure to roadway exhaust; use enclosed transit or N95 protection.")
+        return ("recommended", "Direct road exhaust exposure; keep visor closed and avoid idling.")
+
+    return (
+        "recommended",
+        "Enclosed cabin reduces peak roadside exertion exposure; metro/bus or shared transit lowers per-person emissions.",
+    )
+
+
 def compare_mobility_options(
     distance_km: float,
     trips_per_week: int,
@@ -36,42 +67,14 @@ def compare_mobility_options(
     """Compare mobility options with transparent factors and mandatory smog safety overrides."""
     smog_override = (pm2_5 is not None and pm2_5 >= 90.0) or (aqi is not None and aqi >= 200)
     caution_air = (pm2_5 is not None and pm2_5 >= 50.0) or (aqi is not None and aqi >= 120)
-
     baseline_trip_g = _effective_g_per_pkm(baseline_mode) * distance_km
 
     options: list[MobilityOptionOut] = []
     for mode, factor in TRANSPORT_FACTORS.items():
-        eff_factor = _effective_g_per_pkm(mode)
-        trip_g = round(eff_factor * distance_km, 1)
+        trip_g = round(_effective_g_per_pkm(mode) * distance_km, 1)
         weekly_avoided = round((baseline_trip_g - trip_g) * trips_per_week, 1)
         est_minutes = max(1, int(round((distance_km / factor.avg_speed_kmh) * 60)))
-
-        if mode in ("walking", "cycling"):
-            if smog_override:
-                status = "avoid_due_to_smog"
-                safety_note = (
-                    "Safety override active: do NOT walk or cycle long distances during poor/severe smog; "
-                    "increased breathing rate raises PM2.5 inhalation dose."
-                )
-            elif caution_air:
-                status = "caution"
-                safety_note = (
-                    "Moderate/elevated smog: keep active travel short, avoid arterial roads, or wear a "
-                    "well-fitted N95 mask."
-                )
-            else:
-                status = "recommended"
-                safety_note = "Comparatively favorable air quality for active travel along low-traffic streets."
-        elif mode == "two_wheeler":
-            if smog_override:
-                status = "caution"
-                safety_note = "Open-air exposure to roadway exhaust; use enclosed transit or N95 protection."
-            else:
-                status = "recommended"
-                safety_note = "Direct road exhaust exposure; keep visor closed and avoid idling."
-        else:
-            status = "recommended"
-            safety_note = "Enclosed cabin reduces peak roadside exertion exposure; metro/bus or shared transit lowers per-person emissions."
+        safety_status, safety_note = _assess_mode_safety(mode, smog_override, caution_air)
 
         options.append(
             MobilityOptionOut(
@@ -82,7 +85,7 @@ def compare_mobility_options(
                 trip_emissions_g_co2e=trip_g,
                 weekly_avoided_vs_baseline_g_co2e=weekly_avoided,
                 estimated_travel_minutes=est_minutes,
-                health_safety_status=status,  # type: ignore[arg-type]
+                health_safety_status=safety_status,
                 safety_note=safety_note,
                 factor_source=factor.source,
                 assumptions=factor.assumptions,

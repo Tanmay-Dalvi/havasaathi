@@ -1,6 +1,8 @@
 import { useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Info, ShieldCheck, Users } from "lucide-react";
+import { PageHeader } from "../components/PageHeader";
+import { StatusBanner } from "../components/StatusBanner";
 import { api } from "../services/api";
 import { communityJoinSchema } from "../types/validation";
 
@@ -18,10 +20,14 @@ export default function CommunityPage() {
   const [formError, setFormError] = useState<string | null>(null);
   const [successMsg, setSuccessMsg] = useState<string | null>(null);
 
+  const data = communityQuery.data;
+  const activeChallengeId =
+    data?.challenges.some((ch) => ch.id === selectedId) ? selectedId : (data?.challenges[0]?.id ?? selectedId);
+
   const joinMutation = useMutation({
     mutationFn: async () => {
       const parsed = communityJoinSchema.safeParse({
-        challenge_id: selectedId,
+        challenge_id: activeChallengeId,
         region_label: regionLabel,
         action_note: actionNote,
         actions_count: actionsCount,
@@ -40,16 +46,12 @@ export default function CommunityPage() {
     onError: (err) => setFormError((err as Error).message),
   });
 
-  const data = communityQuery.data;
-
   return (
     <div className="space-y-6">
-      <div>
-        <h1 className="text-2xl font-bold tracking-tight text-[#14452f]">Community Clean-Air Action Center</h1>
-        <p className="mt-1 text-sm text-[#43574c]">
-          Participate in neighborhood smog-reduction challenges and collective clean-commute goals without exposing precise household locations.
-        </p>
-      </div>
+      <PageHeader
+        title="Community Clean-Air Action Center"
+        description="Participate in neighborhood smog-reduction challenges and collective clean-commute goals without exposing precise household locations."
+      />
 
       {data && (
         <>
@@ -61,17 +63,18 @@ export default function CommunityPage() {
           <section aria-label="Community Challenges" className="grid gap-4 md:grid-cols-3">
             {data.challenges.map((ch) => {
               const pct = Math.min(100, Math.round((ch.current_actions / Math.max(1, ch.target_actions)) * 100));
+              const isSelected = activeChallengeId === ch.id;
               return (
                 <article
                   key={ch.id}
                   className={`flex flex-col justify-between rounded-2xl border bg-white p-5 ${
-                    selectedId === ch.id ? "border-[#0d7a72] ring-1 ring-[#0d7a72]" : "border-[#d5dfd7]"
+                    isSelected ? "border-[#0d7a72] ring-1 ring-[#0d7a72]" : "border-[#d5dfd7]"
                   }`}
                 >
                   <div>
                     <div className="flex items-center justify-between gap-2">
                       <span className="rounded bg-[#e7f6f4] px-2 py-0.5 text-[11px] font-semibold text-[#0d7a72]">
-                        {ch.category.replace("_", " ")}
+                        {ch.category.replaceAll("_", " ")}
                       </span>
                       {ch.is_sample && (
                         <span className="rounded bg-amber-100 px-2 py-0.5 text-[10px] font-semibold text-amber-950">
@@ -90,19 +93,27 @@ export default function CommunityPage() {
                   </div>
 
                   <div className="mt-4">
-                    <div className="flex justify-between text-xs font-semibold">
+                    <div className="flex justify-between text-xs font-semibold tabular-nums">
                       <span>{ch.current_actions} recorded actions</span>
                       <span>Goal: {ch.target_actions}</span>
                     </div>
-                    <div className="mt-1.5 h-2 w-full overflow-hidden rounded-full bg-[#edf1ec]">
+                    <div
+                      role="progressbar"
+                      aria-valuenow={pct}
+                      aria-valuemin={0}
+                      aria-valuemax={100}
+                      aria-label={`${ch.title} completion progress`}
+                      className="mt-1.5 h-2 w-full overflow-hidden rounded-full bg-[#edf1ec]"
+                    >
                       <div className="h-full bg-[#0d7a72]" style={{ width: `${pct}%` }} />
                     </div>
                     <button
                       type="button"
+                      aria-pressed={isSelected}
                       onClick={() => setSelectedId(ch.id)}
                       className="mt-3 w-full rounded-xl border border-[#d5dfd7] bg-[#f6f7f4] py-2 text-xs font-semibold text-[#14452f] hover:bg-[#e7f6f4]"
                     >
-                      {selectedId === ch.id ? "Selected for Logging" : "Select Challenge"}
+                      {isSelected ? "Selected for Logging" : "Select Challenge"}
                     </button>
                   </div>
                 </article>
@@ -122,7 +133,7 @@ export default function CommunityPage() {
                 </label>
                 <select
                   id="com-challenge"
-                  value={selectedId}
+                  value={activeChallengeId}
                   onChange={(e) => setSelectedId(Number(e.target.value))}
                   className="mt-1 w-full rounded-lg border border-[#d5dfd7] bg-[#f6f7f4] px-3 py-2 text-sm"
                 >
@@ -175,14 +186,14 @@ export default function CommunityPage() {
             </div>
 
             {formError && (
-              <p className="mt-2 text-xs font-semibold text-rose-800" role="alert">
+              <StatusBanner variant="error" className="mt-3 font-semibold">
                 {formError}
-              </p>
+              </StatusBanner>
             )}
             {successMsg && (
-              <p className="mt-2 text-xs font-semibold text-[#0d7a72]" role="status">
+              <StatusBanner variant="success" className="mt-3 font-semibold">
                 {successMsg}
-              </p>
+              </StatusBanner>
             )}
 
             <button

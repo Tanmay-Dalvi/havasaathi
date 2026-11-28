@@ -6,14 +6,19 @@ import httpx
 from sqlalchemy.orm import Session
 
 from app.core.config import Settings, get_settings
-from app.environmental.cpcb import compute_indicative_cpcb_aqi, cpcb_category_from_aqi, us_aqi_category
+from app.environmental.cpcb import compute_indicative_cpcb_aqi
+from app.environmental.summary_builder import (
+    build_pollutant_readings,
+    build_summary_provenance,
+    build_weather_snapshot,
+    resolve_primary_aqi,
+)
 from app.models.entities import EnvironmentalCache
 from app.schemas.air_quality import (
     AirQualityForecastResponse,
     AirQualitySummaryResponse,
     CleanAirWindow,
     HourlyAirPoint,
-    PollutantReading,
     ProvenanceMetadata,
     WeatherSnapshot,
 )
@@ -441,79 +446,21 @@ class EnvironmentalService:
 
         us_aqi = int(current["us_aqi"]) if current.get("us_aqi") is not None else None
         eu_aqi = int(current["european_aqi"]) if current.get("european_aqi") is not None else None
-        cpcb_aqi = cpcb_result["aqi"]  # type: ignore[assignment]
+        cpcb_aqi_raw = cpcb_result["aqi"]
+        cpcb_aqi = int(cpcb_aqi_raw) if isinstance(cpcb_aqi_raw, int) else None
 
-        is_india = (country_code or "").upper() == "IN"
-        if is_india and cpcb_aqi is not None:
-            primary_aqi = cpcb_aqi
-            severity, label = cpcb_category_from_aqi(cpcb_aqi)
-            primary_label = f"{label} (Indicative CPCB-scale)"
-            primary_scale = "indicative_modelled_cpcb"
-        elif us_aqi is not None:
-            primary_aqi = us_aqi
-            severity, primary_label = us_aqi_category(us_aqi)
-            primary_scale = "us_aqi"
-        else:
-            primary_aqi = cpcb_aqi
-            severity, primary_label = cpcb_category_from_aqi(cpcb_aqi)
-            primary_scale = "indicative_modelled_cpcb"
-
-        sub_indices: dict[str, int] = cpcb_result["sub_indices"]  # type: ignore[assignment]
-
-        def _pollutant(key: str, label: str, unit: str = "ug/m3") -> PollutantReading:
-            val = current.get(key)
-            if key == "nitrogen_dioxide":
-                cpcb_k = "no2"
-            elif key == "ozone":
-                cpcb_k = "o3"
-            elif key == "carbon_monoxide":
-                cpcb_k = "co"
-            elif key == "sulphur_dioxide":
-                cpcb_k = "so2"
-            else:
-                cpcb_k = key
-            guideline = WHO_24H_GUIDELINES.get(cpcb_k)
-            exceeds = (float(val) > guideline) if (val is not None and guideline is not None) else None
-            return PollutantReading(
-                key=cpcb_k,
-                label=label,
-                value=round(float(val), 1) if val is not None else None,
-                unit=unit,
-                who_24h_guideline=guideline,
-                exceeds_who=exceeds,
-                sub_index_cpcb_indicative=sub_indices.get(cpcb_k),
-            )
-
-        pollutants = [
-            _pollutant("pm2_5", "PM2.5"),
-            _pollutant("pm10", "PM10"),
-            _pollutant("nitrogen_dioxide", "NO2"),
-            _pollutant("ozone", "O3"),
-            _pollutant("carbon_monoxide", "CO"),
-            _pollutant("sulphur_dioxide", "SO2"),
-        ]
-
-        w_curr = (weather_raw or {}).get("current") or {}
-        temp_c = w_curr.get("temperature_2m")
-        hum = w_curr.get("relative_humidity_2m")
-        wind = w_curr.get("wind_speed_10m")
-        weather = WeatherSnapshot(
-            temperature_c=float(temp_c) if temp_c is not None else None,
-            relative_humidity_pct=float(hum) if hum is not None else None,
-            wind_speed_kmh=float(wind) if wind is not None else None,
-            dispersion_note=_dispersion_note(
-                float(wind) if wind is not None else None,
-                float(hum) if hum is not None else None,
-                float(temp_c) if temp_c is not None else None,
-            ),
+        primary_aqi, severity, primary_label, primary_scale = resolve_primary_aqi(
+            country_code, us_aqi, cpcb_aqi
         )
+        sub_indices: dict[str, int] = cpcb_result["sub_indices"]  # type: ignore[assignment]
+        pollutants = build_pollutant_readings(current, sub_indices, WHO_24H_GUIDELINES)
+        weather = build_weather_snapshot(weather_raw, _dispersion_note)
 
         pm25_val = float(current["pm2_5"]) if current.get("pm2_5") is not None else None
         recs, advisory = _build_recommendations(severity, pm25_val, weather.wind_speed_kmh)
+        dominant_raw = cpcb_result["dominant_pollutant"]
+        dominant_pollutant = str(dominant_raw) if dominant_raw is not None else None
 
-        freshness = (
-            "Stale cached modelled snapshot (live API unreachable)" if is_stale else "Cached/live within 15m TTL"
-        )
         return AirQualitySummaryResponse(
             location_name=location_name,
             country_code=country_code,
@@ -526,28 +473,17 @@ class EnvironmentalService:
             european_aqi=eu_aqi,
             cpcb_indicative_aqi=cpcb_aqi,
             cpcb_status_note=str(cpcb_result["status_note"]),
-            severity=severity,  # type: ignore[arg-type]
-            dominant_pollutant=cpcb_result["dominant_pollutant"],  # type: ignore[arg-type]
+            severity=severity,
+            dominant_pollutant=dominant_pollutant,
             pollutants=pollutants,
             weather=weather,
             recommendations=recs,
             safety_advisory=advisory,
-            provenance=ProvenanceMetadata(
-                source_name="Open-Meteo Air Quality API (CAMS Model)",
-                source_type="modelled_grid",
-                scale=primary_scale,
-                observation_timestamp=obs_time,
-                fetched_at=fetched_iso,
+            provenance=build_summary_provenance(
+                primary_scale=primary_scale,
+                obs_time=obs_time,
+                fetched_iso=fetched_iso,
                 is_stale=is_stale,
-                freshness_label=freshness,
-                methodology=(
-                    "Gridded CAMS atmospheric model values (~40 km global / ~10 km regional). "
-                    "CPCB indicative index computed via official linear sub-index breakpoints over trailing modelled hours."
-                ),
-                limitations=(
-                    "Modelled grid output — not a physical local CPCB/EPA monitoring station reading. "
-                    "Micro-local traffic or burning spikes may exceed gridded estimates."
-                ),
             ),
         )
 

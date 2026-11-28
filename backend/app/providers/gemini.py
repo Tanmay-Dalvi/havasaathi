@@ -9,24 +9,9 @@ from google.genai.errors import APIError
 
 from app.core.config import Settings, get_settings
 from app.core.logging import redact_secrets
-from app.providers.base import BaseAIProvider, ProviderError, retry_with_backoff
+from app.providers.base import BaseAIProvider, ProviderError, extract_json_object
 
 logger = logging.getLogger("hawasaathi.providers.gemini")
-
-
-def _extract_json_object(raw_text: str) -> dict:
-    cleaned = raw_text.strip()
-    if cleaned.startswith("```"):
-        lines = cleaned.splitlines()
-        if lines and lines[0].startswith("```"):
-            lines = lines[1:]
-        if lines and lines[-1].strip() == "```":
-            lines = lines[:-1]
-        cleaned = "\n".join(lines).strip()
-    parsed = json.loads(cleaned)
-    if not isinstance(parsed, dict):
-        raise ValueError("Gemini output JSON must be an object.")
-    return parsed
 
 
 class GeminiProvider(BaseAIProvider):
@@ -67,18 +52,13 @@ class GeminiProvider(BaseAIProvider):
         return str(text)
 
     async def generate_json(self, system_prompt: str, user_prompt: str) -> dict:
-        if not self.is_configured():
-            raise ProviderError("Gemini API key is not configured.", retryable=False)
-        if not self.breaker.allow_request():
-            raise ProviderError("Gemini circuit breaker is open.", retryable=False)
-
         async def _once() -> dict:
             try:
                 raw_text = await asyncio.wait_for(
                     asyncio.to_thread(self._call_sdk_sync, system_prompt, user_prompt),
                     timeout=self.settings.ai_timeout_seconds,
                 )
-                return _extract_json_object(raw_text)
+                return extract_json_object(raw_text, provider_label="Gemini")
             except TimeoutError as exc:
                 raise ProviderError("Gemini request timed out.", retryable=True) from exc
             except APIError as exc:
@@ -92,12 +72,4 @@ class GeminiProvider(BaseAIProvider):
                 msg = redact_secrets(f"Gemini unexpected error: {type(exc).__name__}")
                 raise ProviderError(msg, retryable=True) from exc
 
-        try:
-            result = await retry_with_backoff(_once, max_attempts=2)
-            self.breaker.record_success()
-            return result
-        except ProviderError as exc:
-            open_now = exc.status_code in (401, 403)
-            self.breaker.record_failure(str(exc), open_immediately=open_now)
-            logger.warning("Gemini call failed: %s", redact_secrets(str(exc)))
-            raise
+        return await self.execute_with_breaker(_once, logger=logger, label="Gemini")

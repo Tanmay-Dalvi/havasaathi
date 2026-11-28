@@ -1,6 +1,6 @@
 import { act, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { QueryClient, QueryClientProvider, onlineManager } from "@tanstack/react-query";
 import { MemoryRouter } from "react-router-dom";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { AppRoutes } from "../src/App";
@@ -223,6 +223,30 @@ function mockFetchImplementation(url: string, init?: RequestInit) {
       )
     );
   }
+  if (url.endsWith("/api/v1/community/challenges")) {
+    return Promise.resolve(
+      new Response(
+        JSON.stringify({
+          challenges: [
+            {
+              id: 1,
+              slug: "school-carpool-week",
+              title: "School Carpool Clean-Air Challenge",
+              category: "clean_commute",
+              description: "Share rides safely during winter smog episodes.",
+              target_actions: 50,
+              current_actions: 10,
+              is_sample: true,
+              sample_notice: "Seeded starter template.",
+            },
+          ],
+          recent_local_actions: [],
+          privacy_notice: "Coarse zone labels only.",
+        }),
+        { status: 200 }
+      )
+    );
+  }
   if (url.endsWith("/api/v1/assistant/chat")) {
     return Promise.resolve(
       new Response(
@@ -255,6 +279,8 @@ function renderApp(initialRoute = "/") {
 
 describe("HawaSaathi Frontend", () => {
   beforeEach(() => {
+    onlineManager.setOnline(true);
+    window.dispatchEvent(new Event("online"));
     vi.stubGlobal("fetch", vi.fn((input: RequestInfo | URL, init?: RequestInit) => mockFetchImplementation(String(input), init)));
   });
 
@@ -318,6 +344,32 @@ describe("HawaSaathi Frontend", () => {
       window.dispatchEvent(new Event("offline"));
     });
     expect(await screen.findByText(/Browser Offline/i)).toBeInTheDocument();
+  });
+
+  it("renders accessible Community challenge progress bars and validates submissions", async () => {
+    const user = userEvent.setup();
+    renderApp("/community");
+    const bar = await screen.findByRole(
+      "progressbar",
+      { name: /School Carpool Clean-Air Challenge completion progress/i },
+      { timeout: 3000 }
+    );
+    expect(bar).toHaveAttribute("aria-valuenow", "20");
+    expect(bar).toHaveAttribute("aria-valuemin", "0");
+    expect(bar).toHaveAttribute("aria-valuemax", "100");
+    await user.click(screen.getByRole("button", { name: /Submit Collective Action/i }));
+    expect(await screen.findByRole("alert")).toHaveTextContent(/Describe your clean-air action/i);
+  });
+
+  it("toggles mobile navigation drawer and closes it on Escape", async () => {
+    const user = userEvent.setup();
+    renderApp("/");
+    const toggle = await screen.findByRole("button", { name: /Open navigation menu/i });
+    expect(toggle).toHaveAttribute("aria-expanded", "false");
+    await user.click(toggle);
+    expect(toggle).toHaveAttribute("aria-expanded", "true");
+    await user.keyboard("{Escape}");
+    expect(toggle).toHaveAttribute("aria-expanded", "false");
   });
 
   it("resolves local proxy and HTTPS production API base URLs properly", () => {

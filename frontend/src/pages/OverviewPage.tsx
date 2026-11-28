@@ -1,71 +1,50 @@
 import { useQuery } from "@tanstack/react-query";
 import { Link } from "react-router-dom";
 import { ArrowRight, Bot, CalendarClock, Clock, Home, ShieldAlert, Thermometer, TrainFront, Wind } from "lucide-react";
-import { api } from "../services/api";
 import { LocationSelector } from "../components/LocationSelector";
+import { PageHeader } from "../components/PageHeader";
 import { ProvenanceBanner } from "../components/ProvenanceBanner";
 import { SeverityBadge } from "../components/SeverityBadge";
+import { StatusBanner } from "../components/StatusBanner";
+import { useAirQualityData } from "../hooks/useAirQualityData";
+import { api } from "../services/api";
 
 export default function OverviewPage() {
   const prefsQuery = useQuery({ queryKey: ["preferences"], queryFn: api.getPreferences });
   const prefs = prefsQuery.data;
-
-  const aqQuery = useQuery({
-    queryKey: ["air-quality", prefs?.preferred_city, prefs?.latitude, prefs?.longitude],
-    queryFn: () =>
-      api.getAirQuality({
-        latitude: prefs?.latitude,
-        longitude: prefs?.longitude,
-        location_name: prefs?.preferred_city,
-        country_code: prefs?.country_code,
-      }),
-    enabled: Boolean(prefs),
-  });
-
-  const forecastQuery = useQuery({
-    queryKey: ["air-quality-forecast", prefs?.preferred_city, prefs?.latitude, prefs?.longitude],
-    queryFn: () =>
-      api.getForecast({
-        latitude: prefs?.latitude,
-        longitude: prefs?.longitude,
-        location_name: prefs?.preferred_city,
-      }),
-    enabled: Boolean(prefs),
-  });
+  const { aqQuery, forecastQuery } = useAirQualityData(prefs);
 
   const aq = aqQuery.data;
   const forecast = forecastQuery.data;
 
   return (
     <div className="space-y-6">
-      <div className="flex flex-wrap items-start justify-between gap-4">
-        <div>
-          <h1 className="text-2xl font-bold tracking-tight text-[#14452f]">Environmental Decision Overview</h1>
-          <p className="mt-1 text-sm text-[#43574c]">
-            Actionable winter smog protection, clean-air windows, indoor guidance, and low-emission routines.
-          </p>
-        </div>
-        <Link
-          to="/assistant"
-          className="inline-flex items-center gap-2 rounded-xl bg-[#14452f] px-4 py-2.5 text-sm font-semibold text-white hover:bg-[#1c5a3e]"
-        >
-          <Bot className="h-4 w-4 text-[#14b8a6]" aria-hidden="true" />
-          Ask Clean-Air Assistant
-        </Link>
-      </div>
+      <PageHeader
+        title="Environmental Decision Overview"
+        description="Actionable winter smog protection, clean-air windows, indoor guidance, and low-emission routines."
+        action={
+          <Link
+            to="/assistant"
+            className="inline-flex items-center gap-2 rounded-xl bg-[#14452f] px-4 py-2.5 text-sm font-semibold text-white hover:bg-[#1c5a3e]"
+          >
+            <Bot className="h-4 w-4 text-[#14b8a6]" aria-hidden="true" />
+            Ask Clean-Air Assistant
+          </Link>
+        }
+      />
 
       <LocationSelector currentCity={prefs?.preferred_city ?? "Loading..."} />
 
       {aqQuery.isLoading && (
-        <div className="rounded-xl border border-[#d5dfd7] bg-white p-6 text-sm text-[#43574c]" role="status">
+        <StatusBanner variant="info" className="bg-white p-6 text-sm text-[#43574c]">
           Loading environmental intelligence...
-        </div>
+        </StatusBanner>
       )}
 
       {aqQuery.isError && (
-        <div className="rounded-xl border border-rose-300 bg-rose-50 p-4 text-sm text-rose-950" role="alert">
+        <StatusBanner variant="error" className="text-sm">
           Unable to load air-quality summary: {(aqQuery.error as Error).message}
-        </div>
+        </StatusBanner>
       )}
 
       {aq && (

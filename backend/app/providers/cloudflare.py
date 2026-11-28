@@ -4,11 +4,11 @@ import logging
 import httpx
 
 from app.core.config import Settings, get_settings
-from app.core.logging import redact_secrets
-from app.providers.base import BaseAIProvider, ProviderError, retry_with_backoff
-from app.providers.gemini import _extract_json_object
+from app.providers.base import BaseAIProvider, ProviderError, extract_json_object
 
 logger = logging.getLogger("hawasaathi.providers.cloudflare")
+
+_FAST_FALLBACK_MODEL = "@cf/meta/llama-3.1-8b-instruct-fast"
 
 
 class CloudflareProvider(BaseAIProvider):
@@ -24,23 +24,41 @@ class CloudflareProvider(BaseAIProvider):
         return self.settings.cloudflare_configured
 
     def model_name(self) -> str:
-        return self.settings.cloudflare_model.strip() or "@cf/meta/llama-3.1-8b-instruct-fast"
+        return self.settings.cloudflare_model.strip() or _FAST_FALLBACK_MODEL
 
     def _endpoint(self) -> str:
         account_id = self.settings.cloudflare_account_id.strip()
         return f"https://api.cloudflare.com/client/v4/accounts/{account_id}/ai/v1/chat/completions"
 
-    async def generate_json(self, system_prompt: str, user_prompt: str) -> dict:
-        if not self.is_configured():
-            raise ProviderError("Cloudflare Workers AI credentials are not configured.", retryable=False)
-        if not self.breaker.allow_request():
-            raise ProviderError("Cloudflare circuit breaker is open.", retryable=False)
+    async def _post_model(self, target_model: str, headers: dict[str, str], base_payload: dict) -> str:
+        req_payload = {**base_payload, "model": target_model}
+        async with httpx.AsyncClient(timeout=self.settings.ai_timeout_seconds) as client:
+            resp = await client.post(self._endpoint(), headers=headers, json=req_payload)
+        if resp.status_code in (401, 403):
+            raise ProviderError(
+                f"Cloudflare authentication failed ({resp.status_code}).",
+                retryable=False,
+                status_code=resp.status_code,
+            )
+        if resp.status_code == 429 or resp.status_code >= 500:
+            raise ProviderError(
+                f"Cloudflare transient error ({resp.status_code}).",
+                retryable=True,
+                status_code=resp.status_code,
+            )
+        resp.raise_for_status()
+        body = resp.json()
+        choices = body.get("choices") or []
+        if not choices:
+            raise ValueError("Missing choices in Cloudflare response.")
+        return str(choices[0].get("message", {}).get("content") or "")
 
+    async def generate_json(self, system_prompt: str, user_prompt: str) -> dict:
         headers = {
             "Authorization": f"Bearer {self.settings.cloudflare_api_token.strip()}",
             "Content-Type": "application/json",
         }
-        payload = {
+        base_payload = {
             "model": self.model_name(),
             "messages": [
                 {"role": "system", "content": system_prompt},
@@ -50,50 +68,23 @@ class CloudflareProvider(BaseAIProvider):
             "max_tokens": 550,
         }
 
-        async def _post_model(target_model: str) -> dict:
-            req_payload = {**payload, "model": target_model}
-            async with httpx.AsyncClient(timeout=self.settings.ai_timeout_seconds) as client:
-                resp = await client.post(self._endpoint(), headers=headers, json=req_payload)
-            if resp.status_code in (401, 403):
-                raise ProviderError(
-                    f"Cloudflare authentication failed ({resp.status_code}).",
-                    retryable=False,
-                    status_code=resp.status_code,
-                )
-            if resp.status_code == 429 or resp.status_code >= 500:
-                raise ProviderError(
-                    f"Cloudflare transient error ({resp.status_code}).",
-                    retryable=True,
-                    status_code=resp.status_code,
-                )
-            resp.raise_for_status()
-            body = resp.json()
-            choices = body.get("choices") or []
-            if not choices:
-                raise ValueError("Missing choices in Cloudflare response.")
-            content = choices[0].get("message", {}).get("content") or ""
-            return {"content": content}
-
         async def _once() -> dict:
+            configured_model = self.model_name()
             try:
                 try:
-                    res = await _post_model(self.model_name())
-                    content = res["content"]
+                    content = await self._post_model(configured_model, headers, base_payload)
                 except httpx.TimeoutException:
-                    if self.model_name() != "@cf/meta/llama-3.1-8b-instruct-fast":
-                        logger.info("Configured Cloudflare model timed out; trying fast fallback model.")
-                        res = await _post_model("@cf/meta/llama-3.1-8b-instruct-fast")
-                        content = res["content"]
-                    else:
+                    if configured_model == _FAST_FALLBACK_MODEL:
                         raise
+                    logger.info("Configured Cloudflare model timed out; trying fast fallback model.")
+                    content = await self._post_model(_FAST_FALLBACK_MODEL, headers, base_payload)
 
-                if not content and self.model_name() != "@cf/meta/llama-3.1-8b-instruct-fast":
+                if not content and configured_model != _FAST_FALLBACK_MODEL:
                     logger.info("Configured Cloudflare model returned empty content; trying fast fallback model.")
-                    res = await _post_model("@cf/meta/llama-3.1-8b-instruct-fast")
-                    content = res["content"]
+                    content = await self._post_model(_FAST_FALLBACK_MODEL, headers, base_payload)
                 if not content:
                     raise ValueError("Empty content in Cloudflare response.")
-                return _extract_json_object(content)
+                return extract_json_object(content, provider_label="Cloudflare")
             except httpx.TimeoutException as exc:
                 raise ProviderError("Cloudflare request timed out.", retryable=True) from exc
             except httpx.HTTPError as exc:
@@ -101,12 +92,4 @@ class CloudflareProvider(BaseAIProvider):
             except (json.JSONDecodeError, ValueError, KeyError) as exc:
                 raise ProviderError(f"Cloudflare returned malformed JSON: {exc}", retryable=False) from exc
 
-        try:
-            result = await retry_with_backoff(_once, max_attempts=2)
-            self.breaker.record_success()
-            return result
-        except ProviderError as exc:
-            open_now = exc.status_code in (401, 403)
-            self.breaker.record_failure(str(exc), open_immediately=open_now)
-            logger.warning("Cloudflare call failed: %s", redact_secrets(str(exc)))
-            raise
+        return await self.execute_with_breaker(_once, logger=logger, label="Cloudflare")

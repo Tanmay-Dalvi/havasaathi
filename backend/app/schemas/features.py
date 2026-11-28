@@ -203,9 +203,18 @@ class CommunityJoinRequest(BaseModel):
     actions_count: int = Field(default=1, ge=1, le=20)
 
 
+class CommunityActionLogOut(BaseModel):
+    id: int
+    challenge_id: int
+    region_label: str
+    action_note: str
+    actions_count: int
+    created_at: str
+
+
 class CommunityListResponse(BaseModel):
     challenges: list[CommunityChallengeOut]
-    recent_local_actions: list[dict]
+    recent_local_actions: list[CommunityActionLogOut]
     privacy_notice: str
 
 

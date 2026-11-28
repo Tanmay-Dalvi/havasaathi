@@ -3,48 +3,26 @@ import { AlertTriangle, CheckCircle2, ShieldAlert } from "lucide-react";
 import { AirQualityCharts } from "../charts/AirQualityCharts";
 import { LocationMap } from "../components/LocationMap";
 import { LocationSelector } from "../components/LocationSelector";
+import { PageHeader } from "../components/PageHeader";
 import { ProvenanceBanner } from "../components/ProvenanceBanner";
 import { SeverityBadge } from "../components/SeverityBadge";
+import { useAirQualityData } from "../hooks/useAirQualityData";
 import { api } from "../services/api";
 
 export default function AirQualityPage() {
   const prefsQuery = useQuery({ queryKey: ["preferences"], queryFn: api.getPreferences });
   const prefs = prefsQuery.data;
-
-  const aqQuery = useQuery({
-    queryKey: ["air-quality", prefs?.preferred_city, prefs?.latitude, prefs?.longitude],
-    queryFn: () =>
-      api.getAirQuality({
-        latitude: prefs?.latitude,
-        longitude: prefs?.longitude,
-        location_name: prefs?.preferred_city,
-        country_code: prefs?.country_code,
-      }),
-    enabled: Boolean(prefs),
-  });
-
-  const forecastQuery = useQuery({
-    queryKey: ["air-quality-forecast", prefs?.preferred_city, prefs?.latitude, prefs?.longitude],
-    queryFn: () =>
-      api.getForecast({
-        latitude: prefs?.latitude,
-        longitude: prefs?.longitude,
-        location_name: prefs?.preferred_city,
-      }),
-    enabled: Boolean(prefs),
-  });
+  const { aqQuery, forecastQuery } = useAirQualityData(prefs);
 
   const aq = aqQuery.data;
   const forecast = forecastQuery.data;
 
   return (
     <div className="space-y-6">
-      <div>
-        <h1 className="text-2xl font-bold tracking-tight text-[#14452f]">Air Quality & Clean-Air Window Intelligence</h1>
-        <p className="mt-1 text-sm text-[#43574c]">
-          Pollutant breakdown against WHO 2021 guidelines, CPCB vs US/European AQI attribution, hourly trends, and spatial context.
-        </p>
-      </div>
+      <PageHeader
+        title="Air Quality & Clean-Air Window Intelligence"
+        description="Pollutant breakdown against WHO 2021 guidelines, CPCB vs US/European AQI attribution, hourly trends, and spatial context."
+      />
 
       <LocationSelector currentCity={prefs?.preferred_city ?? "Loading..."} />
 

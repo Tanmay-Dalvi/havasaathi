@@ -2,6 +2,7 @@ import { useState } from "react";
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { AlertTriangle, CheckCircle2, ShieldAlert, TrainFront } from "lucide-react";
 import { MobilityEmissionsChart } from "../charts/ImpactMobilityCharts";
+import { PageHeader } from "../components/PageHeader";
 import { api } from "../services/api";
 import { mobilityCompareSchema } from "../types/validation";
 
@@ -43,12 +44,10 @@ export default function MobilityPage() {
 
   return (
     <div className="space-y-6">
-      <div>
-        <h1 className="text-2xl font-bold tracking-tight text-[#14452f]">Low-Emission Mobility Advisor</h1>
-        <p className="mt-1 text-sm text-[#43574c]">
-          Compare tailpipe and Well-to-Wheel emissions alongside smog health safety rules. Personal safety overrides active travel during severe pollution.
-        </p>
-      </div>
+      <PageHeader
+        title="Low-Emission Mobility Advisor"
+        description="Compare tailpipe and Well-to-Wheel emissions alongside smog health safety rules. Personal safety overrides active travel during severe pollution."
+      />
 
       <section aria-label="Trip Comparison Inputs" className="rounded-2xl border border-[#d5dfd7] bg-white p-5">
         <div className="grid gap-4 sm:grid-cols-4">

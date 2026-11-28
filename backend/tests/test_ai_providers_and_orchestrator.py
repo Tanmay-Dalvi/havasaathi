@@ -75,7 +75,12 @@ async def test_gemini_success_and_failure_simulations():
 
     # Timeout simulation
     gem.breaker.reset()
-    with patch("app.providers.gemini.asyncio.wait_for", side_effect=TimeoutError()):
+
+    def _timeout_close_coro(coro, *_args, **_kwargs):
+        coro.close()
+        raise TimeoutError()
+
+    with patch("app.providers.gemini.asyncio.wait_for", side_effect=_timeout_close_coro):
         with pytest.raises(ProviderError) as exc_to:
             await gem.generate_json("sys", "user")
         assert exc_to.value.retryable is True

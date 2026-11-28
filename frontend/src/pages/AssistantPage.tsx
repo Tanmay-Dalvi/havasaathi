@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { Bot, Send, ShieldAlert } from "lucide-react";
+import { PageHeader } from "../components/PageHeader";
 import { api } from "../services/api";
 import type { AssistantChatResponse } from "../types/api";
 import { assistantMessageSchema } from "../types/validation";
@@ -55,12 +56,10 @@ export default function AssistantPage() {
 
   return (
     <div className="space-y-6">
-      <div>
-        <h1 className="text-2xl font-bold tracking-tight text-[#14452f]">AI Clean-Air Assistant</h1>
-        <p className="mt-1 text-sm text-[#43574c]">
-          Grounded in your active location&apos;s environmental readings, clean-air forecast windows, and lifestyle profile — with deterministic fallback whenever external AI is unavailable.
-        </p>
-      </div>
+      <PageHeader
+        title="AI Clean-Air Assistant"
+        description="Grounded in your active location's environmental readings, clean-air forecast windows, and lifestyle profile — with deterministic fallback whenever external AI is unavailable."
+      />
 
       <section aria-label="Suggested Questions" className="flex flex-wrap gap-2">
         {STARTER_PROMPTS.map((prompt) => (

@@ -1,3 +1,4 @@
+from app.calculations.impact import calculate_avoided_emissions_g
 from app.intelligence.safety import MEDICAL_DISCLAIMER, apply_routine_safety_overrides, is_severe_smog
 from app.intelligence.sources import get_source_citations
 from app.schemas.air_quality import AirQualityForecastResponse, AirQualitySummaryResponse
@@ -10,6 +11,13 @@ from app.schemas.features import (
     UserPreferencePayload,
 )
 
+_BUDGET_ORDER = {"zero_cost": 0, "low": 1, "moderate": 2, "flexible": 3}
+_COST_TIER = {"zero_cost": 0, "low": 1, "moderate": 2, "investment": 3}
+
+
+def _extract_pm25(aq: AirQualitySummaryResponse) -> float | None:
+    return next((p.value for p in aq.pollutants if p.key == "pm2_5"), None)
+
 
 def generate_deterministic_routine(
     prefs: UserPreferencePayload,
@@ -17,7 +25,7 @@ def generate_deterministic_routine(
     forecast: AirQualityForecastResponse | None = None,
 ) -> DailyRoutineOut:
     """Rule-based personalized daily routine reacting to live AQ, clean-air windows, and lifestyle."""
-    pm25 = next((p.value for p in aq.pollutants if p.key == "pm2_5"), None)
+    pm25 = _extract_pm25(aq)
     aqi = aq.primary_aqi
     severe = is_severe_smog(pm25, aqi)
     elevated = (pm25 is not None and pm25 >= 55.0) or (aqi is not None and aqi >= 120)
@@ -155,7 +163,7 @@ def generate_indoor_recommendations(
     room_filter: str | None = None,
 ) -> IndoorAdvisorResponse:
     """Room-by-room indoor air-quality advisor with budget filtering and strict safety rules."""
-    pm25 = next((p.value for p in aq.pollutants if p.key == "pm2_5"), None)
+    pm25 = _extract_pm25(aq)
     aqi = aq.primary_aqi
     severe = is_severe_smog(pm25, aqi)
 
@@ -245,15 +253,13 @@ def generate_indoor_recommendations(
         ),
     ]
 
-    budget_order = {"zero_cost": 0, "low": 1, "moderate": 2, "flexible": 3}
-    max_tier = budget_order.get(budget, 3)
-    cost_tier = {"zero_cost": 0, "low": 1, "moderate": 2, "investment": 3}
+    max_tier = _BUDGET_ORDER.get(budget, 3)
 
     filtered = [
         item
         for item in all_items
         if (room_filter is None or item.room == room_filter)
-        and (cost_tier[item.cost_category] <= max_tier or item.cost_category == "zero_cost")
+        and (_COST_TIER[item.cost_category] <= max_tier or item.cost_category == "zero_cost")
     ]
 
     return IndoorAdvisorResponse(
@@ -278,7 +284,7 @@ def generate_deterministic_assistant_reply(
 ) -> AssistantChatResponse:
     """Contextual deterministic assistant using live environmental data and user profile."""
     q = message.lower()
-    pm25 = next((p.value for p in aq.pollutants if p.key == "pm2_5"), None)
+    pm25 = _extract_pm25(aq)
     pm10 = next((p.value for p in aq.pollutants if p.key == "pm10"), None)
     aqi = aq.primary_aqi
     severe = is_severe_smog(pm25, aqi)
@@ -326,8 +332,6 @@ def generate_deterministic_assistant_reply(
             "Damp-mop floors instead of dry sweeping.",
         ]
     elif any(k in q for k in ("co2", "commute", "car", "metro", "bus", "travel", "emission", "transport")):
-        from app.calculations.impact import calculate_avoided_emissions_g
-
         dist = prefs.daily_distance_km or 10.0
         saved_metro = calculate_avoided_emissions_g("private_car", "metro", dist)
         saved_bus = calculate_avoided_emissions_g("private_car", "bus", dist)

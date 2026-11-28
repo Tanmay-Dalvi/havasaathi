@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { Home, ShieldAlert } from "lucide-react";
+import { PageHeader } from "../components/PageHeader";
 import { api } from "../services/api";
 
 const ROOMS = [
@@ -34,12 +35,10 @@ export default function IndoorAirPage() {
 
   return (
     <div className="space-y-6">
-      <div>
-        <h1 className="text-2xl font-bold tracking-tight text-[#14452f]">Indoor Air Quality Advisor</h1>
-        <p className="mt-1 text-sm text-[#43574c]">
-          Room-by-room source control, safe ventilation timing, and budget-aware filtration without unsafe sealing or ozone generators.
-        </p>
-      </div>
+      <PageHeader
+        title="Indoor Air Quality Advisor"
+        description="Room-by-room source control, safe ventilation timing, and budget-aware filtration without unsafe sealing or ozone generators."
+      />
 
       <section aria-label="Indoor air filters" className="flex flex-wrap items-end justify-between gap-4 rounded-2xl border border-[#d5dfd7] bg-white p-4">
         <div className="flex flex-wrap gap-1.5" role="group" aria-label="Filter by room">

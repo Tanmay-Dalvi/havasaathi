@@ -1,3 +1,4 @@
+import json
 import time
 from collections import defaultdict, deque
 from collections.abc import Callable
@@ -7,13 +8,27 @@ from starlette.middleware.base import BaseHTTPMiddleware
 
 
 class SlidingWindowRateLimiter:
-    """In-memory per-IP sliding-window rate limiter for expensive endpoints."""
+    """In-memory per-IP sliding-window rate limiter with bounded bucket tracking."""
 
-    def __init__(self) -> None:
+    def __init__(self, max_tracked_keys: int = 4096) -> None:
         self._hits: dict[str, deque[float]] = defaultdict(deque)
+        self._max_tracked_keys = max_tracked_keys
+
+    def _evict_if_full(self, now: float, window_seconds: int) -> None:
+        if len(self._hits) < self._max_tracked_keys:
+            return
+        cutoff = now - window_seconds
+        stale_keys = [k for k, dq in self._hits.items() if not dq or dq[-1] < cutoff]
+        for k in stale_keys:
+            del self._hits[k]
+        while len(self._hits) >= self._max_tracked_keys:
+            oldest_key = next(iter(self._hits))
+            del self._hits[oldest_key]
 
     def check(self, key: str, max_requests: int, window_seconds: int) -> None:
         now = time.monotonic()
+        if key not in self._hits:
+            self._evict_if_full(now, window_seconds)
         bucket = self._hits[key]
         cutoff = now - window_seconds
         while bucket and bucket[0] < cutoff:
@@ -43,6 +58,14 @@ def make_rate_limit_dependency(
     return _limit
 
 
+def _json_error_response(status_code: int, detail: str) -> Response:
+    return Response(
+        content=json.dumps({"detail": detail}),
+        status_code=status_code,
+        media_type="application/json",
+    )
+
+
 class SecurityAndSizeLimitMiddleware(BaseHTTPMiddleware):
     """Enforces request body size caps and attaches defensive HTTP security headers."""
 
@@ -55,24 +78,21 @@ class SecurityAndSizeLimitMiddleware(BaseHTTPMiddleware):
         if content_length is not None:
             try:
                 if int(content_length) > self.max_body_bytes:
-                    return Response(
-                        content='{"detail":"Request payload exceeds maximum allowed size."}',
-                        status_code=status.HTTP_413_CONTENT_TOO_LARGE,
-                        media_type="application/json",
+                    return _json_error_response(
+                        status.HTTP_413_CONTENT_TOO_LARGE,
+                        "Request payload exceeds maximum allowed size.",
                     )
             except ValueError:
-                return Response(
-                    content='{"detail":"Invalid Content-Length header."}',
-                    status_code=status.HTTP_400_BAD_REQUEST,
-                    media_type="application/json",
+                return _json_error_response(
+                    status.HTTP_400_BAD_REQUEST,
+                    "Invalid Content-Length header.",
                 )
 
         body = await request.body()
         if len(body) > self.max_body_bytes:
-            return Response(
-                content='{"detail":"Request payload exceeds maximum allowed size."}',
-                status_code=status.HTTP_413_CONTENT_TOO_LARGE,
-                media_type="application/json",
+            return _json_error_response(
+                status.HTTP_413_CONTENT_TOO_LARGE,
+                "Request payload exceeds maximum allowed size.",
             )
 
         response = await call_next(request)

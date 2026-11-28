@@ -1,11 +1,33 @@
 import asyncio
+import json
+import logging
 import secrets
 import time
 from abc import ABC, abstractmethod
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
-from typing import Literal
+from typing import Literal, TypeVar
 
+from app.core.logging import redact_secrets
+
+T = TypeVar("T")
 CircuitState = Literal["closed", "open", "half_open"]
+
+
+def extract_json_object(raw_text: str, provider_label: str = "AI provider") -> dict:
+    """Strip optional Markdown fences and parse a JSON object payload."""
+    cleaned = raw_text.strip()
+    if cleaned.startswith("```"):
+        lines = cleaned.splitlines()
+        if lines and lines[0].startswith("```"):
+            lines = lines[1:]
+        if lines and lines[-1].strip() == "```":
+            lines = lines[:-1]
+        cleaned = "\n".join(lines).strip()
+    parsed = json.loads(cleaned)
+    if not isinstance(parsed, dict):
+        raise ValueError(f"{provider_label} output JSON must be an object.")
+    return parsed
 
 
 class ProviderError(Exception):
@@ -94,6 +116,29 @@ class BaseAIProvider(ABC):
 
     @abstractmethod
     async def generate_json(self, system_prompt: str, user_prompt: str) -> dict: ...
+
+    async def execute_with_breaker(
+        self,
+        attempt_fn: Callable[[], Awaitable[T]],
+        logger: logging.Logger,
+        label: str,
+        max_attempts: int = 2,
+    ) -> T:
+        """Execute a provider request guarded by configuration check, circuit breaker, and retry policy."""
+        if not self.is_configured():
+            raise ProviderError(f"{label} credentials are not configured.", retryable=False)
+        if not self.breaker.allow_request():
+            raise ProviderError(f"{label} circuit breaker is open.", retryable=False)
+
+        try:
+            result = await retry_with_backoff(attempt_fn, max_attempts=max_attempts)
+            self.breaker.record_success()
+            return result
+        except ProviderError as exc:
+            open_now = exc.status_code in (401, 403)
+            self.breaker.record_failure(str(exc), open_immediately=open_now)
+            logger.warning("%s call failed: %s", label, redact_secrets(str(exc)))
+            raise
 
     def status_snapshot(self) -> dict:
         configured = self.is_configured()

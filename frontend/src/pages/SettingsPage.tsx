@@ -1,6 +1,7 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Cpu, ShieldCheck, Trash2 } from "lucide-react";
 import { LocationSelector } from "../components/LocationSelector";
+import { PageHeader } from "../components/PageHeader";
 import { useSystemStatus } from "../hooks/useSystemStatus";
 import { api } from "../services/api";
 
@@ -17,12 +18,10 @@ export default function SettingsPage() {
 
   return (
     <div className="space-y-6">
-      <div>
-        <h1 className="text-2xl font-bold tracking-tight text-[#14452f]">Settings, Location & AI Diagnostics</h1>
-        <p className="mt-1 text-sm text-[#43574c]">
-          Manage preferred city, inspect independent connectivity/AI provider health, and review privacy safeguards.
-        </p>
-      </div>
+      <PageHeader
+        title="Settings, Location & AI Diagnostics"
+        description="Manage preferred city, inspect independent connectivity/AI provider health, and review privacy safeguards."
+      />
 
       <LocationSelector currentCity={prefsQuery.data?.preferred_city ?? "Loading..."} />
 

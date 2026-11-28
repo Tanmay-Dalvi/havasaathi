@@ -178,3 +178,58 @@ def test_secret_redaction_in_logs():
     assert "AIzaSyDummySecretValue1234567890" not in cleaned
     assert "sk_test_abcdef1234567890" not in cleaned
     assert "***REDACTED***" in cleaned
+
+
+def test_credential_sanitization_placeholder_rejection_and_partial_cf():
+    quoted = Settings(
+        _env_file=None,  # type: ignore[call-arg]
+        gemini_api_key='  "AIzaQuotedDummyKey1234567890"  ',
+        cloudflare_account_id="'acct-id-123'",
+        cloudflare_api_token="cf-token-abc123",
+    )
+    assert quoted.gemini_api_key == "AIzaQuotedDummyKey1234567890"
+    assert quoted.gemini_configured is True
+    assert quoted.cloudflare_configured is True
+
+    placeholder = Settings(
+        _env_file=None,  # type: ignore[call-arg]
+        gemini_api_key="your_gemini_api_key_here",
+        cloudflare_account_id="acct-id-123",
+        cloudflare_api_token="",
+    )
+    assert placeholder.gemini_configured is False
+    assert placeholder.cloudflare_configured is False
+    orch = AIOrchestrator(settings=placeholder)
+    snap = orch.get_status()
+    assert snap.active_primary_mode == "deterministic"
+    gem_out = next(p for p in snap.providers if p.name == "gemini")
+    cf_out = next(p for p in snap.providers if p.name == "cloudflare")
+    assert gem_out.status == "unconfigured"
+    assert "Placeholder" in (gem_out.last_error or "")
+    assert cf_out.status == "unconfigured"
+    assert "CLOUDFLARE_API_TOKEN" in (cf_out.last_error or "")
+
+
+@pytest.mark.asyncio
+async def test_gemini_400_and_cloudflare_400_open_circuit_immediately():
+    gem_settings = Settings(_env_file=None, gemini_api_key="AIzaDummyKeyForUnitTest1234567890")  # type: ignore[call-arg]
+    mock_client = MagicMock()
+    mock_client.models.generate_content.side_effect = APIError(400, {"error": {"message": "API_KEY_INVALID"}}, None)
+    gem = GeminiProvider(settings=gem_settings, client=mock_client)
+    with pytest.raises(ProviderError) as exc_gem:
+        await gem.generate_json("sys", "user")
+    assert exc_gem.value.retryable is False
+    assert gem.breaker.state == "open"
+
+    cf_settings = Settings(
+        _env_file=None,  # type: ignore[call-arg]
+        cloudflare_account_id="acct123",
+        cloudflare_api_token="cf-token-secret-123456",
+    )
+    cf = CloudflareProvider(settings=cf_settings)
+    r400 = httpx.Response(400, json={"errors": []}, request=httpx.Request("POST", cf._endpoint()))
+    with patch("app.providers.cloudflare.httpx.AsyncClient.post", new_callable=AsyncMock, return_value=r400):
+        with pytest.raises(ProviderError) as exc_cf:
+            await cf.generate_json("sys", "user")
+        assert exc_cf.value.retryable is False
+        assert cf.breaker.state == "open"

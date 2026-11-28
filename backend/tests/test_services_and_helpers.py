@@ -1,5 +1,7 @@
 import asyncio
-from unittest.mock import patch
+import json
+from datetime import UTC, datetime, timedelta
+from unittest.mock import AsyncMock, patch
 
 import httpx
 import pytest
@@ -7,8 +9,9 @@ from fastapi.testclient import TestClient
 from sqlalchemy.orm import Session
 
 from app.core.security import SlidingWindowRateLimiter
-from app.environmental.open_meteo import AQ_URL, EnvironmentalService
+from app.environmental.open_meteo import AQ_URL, WEATHER_URL, EnvironmentalService
 from app.environmental.summary_builder import resolve_primary_aqi
+from app.models.entities import EnvironmentalCache
 from app.providers.base import extract_json_object
 from app.schemas.features import (
     DailyRoutineOut,
@@ -18,7 +21,7 @@ from app.schemas.features import (
     UserPreferencePayload,
 )
 from app.services import location_service, preferences_service, routine_service
-from tests.conftest import sample_open_meteo_aq
+from tests.conftest import sample_open_meteo_aq, sample_open_meteo_weather
 
 
 def test_preferences_parse_malformed_equipment_and_location_context(db_session: Session):
@@ -218,4 +221,62 @@ async def test_concurrent_env_fetch_survives_partial_weather_failure(db_session:
         assert len(started_urls) == 2
         assert res.primary_aqi is not None
         assert res.weather.dispersion_note == "Meteorological dispersion data unavailable."
+
+
+@pytest.mark.asyncio
+async def test_failed_weather_does_not_poison_cache_and_recovers_after_cooldown(db_session: Session, caplog):
+    service = EnvironmentalService()
+    aq_payload = sample_open_meteo_aq(pm25=120.0, us_aqi=185)
+    weather_payload = sample_open_meteo_weather()
+
+    with (
+        caplog.at_level("WARNING", logger="hawasaathi.environmental"),
+        patch.object(
+            service,
+            "_fetch_open_meteo",
+            new_callable=AsyncMock,
+            side_effect=[aq_payload, httpx.TimeoutException("weather timeout")],
+        ) as mock_fetch,
+    ):
+        first = await service.get_air_quality_summary(db_session, "Mumbai", 19.07, 72.88, "IN")
+        assert first.primary_aqi is not None
+        assert first.weather.temperature_c is None
+        assert mock_fetch.call_count == 2
+        assert any("Open-Meteo weather fetch failed" in r.message for r in caplog.records)
+
+        # Within cooldown: serves fresh cached AQ without retrying weather immediately
+        second = await service.get_air_quality_summary(db_session, "Mumbai", 19.07, 72.88, "IN")
+        assert second.weather.temperature_c is None
+        assert mock_fetch.call_count == 2
+
+    # Move weather_retry_after past now while AQ remains within 15m TTL -> retries ONLY weather
+    entry = db_session.get(EnvironmentalCache, "env:19.07:72.88")
+    assert entry is not None
+    payload = json.loads(entry.payload_json)
+    payload["weather_retry_after"] = (datetime.now(UTC) - timedelta(seconds=5)).isoformat()
+    entry.payload_json = json.dumps(payload)
+    db_session.commit()
+
+    with patch.object(
+        service,
+        "_fetch_open_meteo",
+        new_callable=AsyncMock,
+        return_value=weather_payload,
+    ) as mock_retry:
+        recovered = await service.get_air_quality_summary(db_session, "Mumbai", 19.07, 72.88, "IN")
+        assert recovered.weather.wind_speed_kmh == 4.2
+        assert mock_retry.call_count == 1
+        assert mock_retry.call_args.args[0] == WEATHER_URL
+
+
+@pytest.mark.asyncio
+async def test_fetch_open_meteo_retries_once_on_429():
+    service = EnvironmentalService()
+    req = httpx.Request("GET", WEATHER_URL)
+    r429 = httpx.Response(429, headers={"Retry-After": "0", "X-RateLimit-Remaining": "0"}, request=req)
+    r200 = httpx.Response(200, json={"current": {"temperature_2m": 25.0}}, request=req)
+
+    with patch("app.environmental.open_meteo.httpx.AsyncClient.get", new_callable=AsyncMock, side_effect=[r429, r200]):
+        data = await service._fetch_open_meteo(WEATHER_URL, {"latitude": 19.07, "longitude": 72.88})
+        assert data["current"]["temperature_2m"] == 25.0
 

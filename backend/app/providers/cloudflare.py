@@ -23,6 +23,9 @@ class CloudflareProvider(BaseAIProvider):
     def is_configured(self) -> bool:
         return self.settings.cloudflare_configured
 
+    def unconfigured_reason(self) -> str | None:
+        return self.settings.cloudflare_partial_config_reason
+
     def model_name(self) -> str:
         return self.settings.cloudflare_model.strip() or _FAST_FALLBACK_MODEL
 
@@ -44,6 +47,12 @@ class CloudflareProvider(BaseAIProvider):
             raise ProviderError(
                 f"Cloudflare transient error ({resp.status_code}).",
                 retryable=True,
+                status_code=resp.status_code,
+            )
+        if 400 <= resp.status_code < 500:
+            raise ProviderError(
+                f"Cloudflare request rejected ({resp.status_code}).",
+                retryable=False,
                 status_code=resp.status_code,
             )
         resp.raise_for_status()

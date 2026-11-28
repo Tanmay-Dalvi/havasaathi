@@ -7,6 +7,27 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 
 PROJECT_ROOT = Path(__file__).resolve().parents[3]
 
+_PLACEHOLDER_PREFIXES = ("your_", "replace_", "example_", "<")
+_PLACEHOLDER_EXACT = {"changeme", "placeholder", "none", "null", "unset", "todo"}
+
+
+def _strip_wrapping_quotes(value: str) -> str:
+    cleaned = value.strip()
+    if len(cleaned) >= 2 and cleaned[0] == cleaned[-1] and cleaned[0] in ('"', "'"):
+        cleaned = cleaned[1:-1].strip()
+    return cleaned
+
+
+def is_usable_credential(value: str) -> bool:
+    """Reject blank or obvious placeholder credential strings copied from docs."""
+    cleaned = _strip_wrapping_quotes(value)
+    if not cleaned:
+        return False
+    lowered = cleaned.lower()
+    if lowered in _PLACEHOLDER_EXACT:
+        return False
+    return not any(lowered.startswith(prefix) for prefix in _PLACEHOLDER_PREFIXES)
+
 
 def normalize_database_url(raw_url: str) -> str:
     """Normalize SQLite relative paths and PostgreSQL/Neon URLs for SQLAlchemy + psycopg v3."""
@@ -60,10 +81,24 @@ class Settings(BaseSettings):
 
     # External API & security bounds
     external_api_timeout_seconds: float = Field(default=10.0, ge=1.0, le=30.0)
-    ai_timeout_seconds: float = Field(default=8.0, ge=2.0, le=45.0)
+    ai_timeout_seconds: float = Field(default=10.0, ge=2.0, le=45.0)
     air_quality_cache_ttl_seconds: int = Field(default=900, ge=60, le=7200)
     geocoding_cache_ttl_seconds: int = Field(default=86400, ge=300, le=604800)
     max_request_body_bytes: int = Field(default=65536, ge=1024, le=1048576)
+
+    @field_validator(
+        "gemini_api_key",
+        "gemini_model",
+        "cloudflare_account_id",
+        "cloudflare_api_token",
+        "cloudflare_model",
+        mode="before",
+    )
+    @classmethod
+    def _clean_credential_field(cls, value: str) -> str:
+        if isinstance(value, str):
+            return _strip_wrapping_quotes(value)
+        return value
 
     @field_validator("database_url", mode="before")
     @classmethod
@@ -86,11 +121,26 @@ class Settings(BaseSettings):
 
     @property
     def gemini_configured(self) -> bool:
-        return bool(self.gemini_api_key.strip())
+        return is_usable_credential(self.gemini_api_key)
 
     @property
     def cloudflare_configured(self) -> bool:
-        return bool(self.cloudflare_account_id.strip() and self.cloudflare_api_token.strip())
+        return is_usable_credential(self.cloudflare_account_id) and is_usable_credential(
+            self.cloudflare_api_token
+        )
+
+    @property
+    def cloudflare_partial_config_reason(self) -> str | None:
+        has_acct = is_usable_credential(self.cloudflare_account_id)
+        has_tok = is_usable_credential(self.cloudflare_api_token)
+        if has_acct and not has_tok:
+            return "Partial Cloudflare config: CLOUDFLARE_API_TOKEN is missing."
+        if has_tok and not has_acct:
+            return "Partial Cloudflare config: CLOUDFLARE_ACCOUNT_ID is missing."
+        if self.cloudflare_account_id.strip() or self.cloudflare_api_token.strip():
+            if not (has_acct and has_tok):
+                return "Placeholder Cloudflare credential ignored; configure real Render secrets."
+        return None
 
 
 @lru_cache(maxsize=1)

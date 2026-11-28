@@ -117,6 +117,9 @@ class BaseAIProvider(ABC):
     @abstractmethod
     async def generate_json(self, system_prompt: str, user_prompt: str) -> dict: ...
 
+    def unconfigured_reason(self) -> str | None:
+        return None
+
     async def execute_with_breaker(
         self,
         attempt_fn: Callable[[], Awaitable[T]],
@@ -135,15 +138,17 @@ class BaseAIProvider(ABC):
             self.breaker.record_success()
             return result
         except ProviderError as exc:
-            open_now = exc.status_code in (401, 403)
+            open_now = exc.status_code in (400, 401, 403)
             self.breaker.record_failure(str(exc), open_immediately=open_now)
             logger.warning("%s call failed: %s", label, redact_secrets(str(exc)))
             raise
 
     def status_snapshot(self) -> dict:
         configured = self.is_configured()
+        last_error: str | None = self.breaker.last_error
         if not configured:
             status = "unconfigured"
+            last_error = last_error or self.unconfigured_reason()
         elif self.breaker.state == "open":
             status = "open_circuit"
         elif self.breaker.failure_count > 0:
@@ -156,5 +161,5 @@ class BaseAIProvider(ABC):
             "circuit_state": self.breaker.state,
             "status": status,
             "model": self.model_name() if configured else None,
-            "last_error": self.breaker.last_error,
+            "last_error": last_error,
         }

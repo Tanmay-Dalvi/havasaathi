@@ -27,12 +27,21 @@ class GeminiProvider(BaseAIProvider):
     def is_configured(self) -> bool:
         return self.settings.gemini_configured
 
+    def unconfigured_reason(self) -> str | None:
+        if self.settings.gemini_api_key.strip() and not self.is_configured():
+            return "Placeholder GEMINI_API_KEY ignored; configure a valid Google AI Studio key."
+        return None
+
     def model_name(self) -> str:
         return self.settings.gemini_model.strip() or "gemini-3.5-flash"
 
     def _get_client(self) -> Any:
         if self._client is None:
-            self._client = genai.Client(api_key=self.settings.gemini_api_key.strip())
+            timeout_ms = int(self.settings.ai_timeout_seconds * 1000)
+            self._client = genai.Client(
+                api_key=self.settings.gemini_api_key.strip(),
+                http_options=types.HttpOptions(timeout=timeout_ms),
+            )
         return self._client
 
     def _call_sdk_sync(self, system_prompt: str, user_prompt: str) -> str:

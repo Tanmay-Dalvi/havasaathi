@@ -50,6 +50,39 @@ AQ_URL = "https://air-quality-api.open-meteo.com/v1/air-quality"
 WEATHER_URL = "https://api.open-meteo.com/v1/forecast"
 GEOCODE_URL = "https://geocoding-api.open-meteo.com/v1/search"
 
+_HTTP_HEADERS = {
+    "User-Agent": "HawaSaathi/1.0 (+https://havasaathi.pages.dev)",
+    "Accept": "application/json",
+}
+_RETRYABLE_STATUS_CODES = {429, 502, 503, 504}
+_WEATHER_RETRY_COOLDOWN_SECONDS = 60
+
+
+def _describe_upstream_error(exc: BaseException) -> str:
+    """Return safe, secret-free diagnostic context for upstream HTTP failures."""
+    if isinstance(exc, httpx.HTTPStatusError):
+        status_code = exc.response.status_code
+        remaining = exc.response.headers.get("X-RateLimit-Remaining", "n/a")
+        return f"HTTPStatusError(status={status_code}, rate_remaining={remaining})"
+    return type(exc).__name__
+
+
+def _weather_retry_after_iso(now: datetime) -> str:
+    return (now + timedelta(seconds=_WEATHER_RETRY_COOLDOWN_SECONDS)).isoformat()
+
+
+def _should_retry_weather(cached: dict, now: datetime) -> bool:
+    if cached.get("weather") is not None:
+        return False
+    raw_retry = cached.get("weather_retry_after")
+    if not isinstance(raw_retry, str) or not raw_retry:
+        return True
+    try:
+        retry_at = _ensure_utc(datetime.fromisoformat(raw_retry))
+    except ValueError:
+        return True
+    return now >= retry_at
+
 
 def _round_coord(val: float) -> float:
     """Round coordinates to 2 decimals (~1.1 km) for privacy and cache efficiency."""
@@ -136,14 +169,54 @@ class EnvironmentalService:
             )
         db.commit()
 
+    def _update_cached_weather(
+        self, db: Session, cache_key: str, cached: dict, weather_data: dict | None, now: datetime
+    ) -> None:
+        existing = db.get(EnvironmentalCache, cache_key)
+        if not existing:
+            return
+        updated = dict(cached)
+        updated["weather"] = weather_data
+        if weather_data is not None:
+            updated.pop("weather_retry_after", None)
+        else:
+            updated["weather_retry_after"] = _weather_retry_after_iso(now)
+        existing.payload_json = json.dumps(updated)
+        db.commit()
+
     async def _fetch_open_meteo(self, url: str, params: dict) -> dict:
-        async with httpx.AsyncClient(timeout=self.settings.external_api_timeout_seconds) as client:
-            resp = await client.get(url, params=params)
-            resp.raise_for_status()
-            data = resp.json()
-            if not isinstance(data, dict):
-                raise ValueError("Unexpected non-object JSON from Open-Meteo.")
-            return data
+        async with httpx.AsyncClient(
+            timeout=self.settings.external_api_timeout_seconds,
+            headers=_HTTP_HEADERS,
+        ) as client:
+            for attempt in (1, 2):
+                try:
+                    resp = await client.get(url, params=params)
+                    if resp.status_code in _RETRYABLE_STATUS_CODES and attempt == 1:
+                        retry_after_raw = resp.headers.get("Retry-After")
+                        delay = 0.4
+                        if retry_after_raw and retry_after_raw.isdigit():
+                            delay = min(max(float(retry_after_raw), 0.2), 1.5)
+                        logger.warning(
+                            "Transient Open-Meteo status=%s; retrying once cleanly.",
+                            resp.status_code,
+                        )
+                        await asyncio.sleep(delay)
+                        continue
+                    resp.raise_for_status()
+                    data = resp.json()
+                    if not isinstance(data, dict):
+                        raise ValueError("Unexpected non-object JSON from Open-Meteo.")
+                    return data
+                except (httpx.TimeoutException, httpx.ConnectError) as exc:
+                    if attempt == 2:
+                        raise
+                    logger.warning(
+                        "Transient Open-Meteo transport error (%s); retrying once.",
+                        type(exc).__name__,
+                    )
+                    await asyncio.sleep(0.35)
+        raise RuntimeError("Unreachable Open-Meteo retry loop state.")
 
     async def search_locations(self, db: Session, query: str) -> LocationSearchResponse:
         clean_q = " ".join(query.strip().split())
@@ -199,6 +272,27 @@ class EnvironmentalService:
                 message="Location search is temporarily unreachable. You may retry or select a saved city.",
             )
 
+    async def _resolve_fresh_cache(
+        self,
+        db: Session,
+        cache_key: str,
+        cached: dict,
+        fetched_at: datetime | None,
+        weather_params: dict,
+    ) -> tuple[dict | None, dict | None, bool, str]:
+        fetched_iso = fetched_at.isoformat() if fetched_at else datetime.now(UTC).isoformat()
+        now = datetime.now(UTC)
+        if not _should_retry_weather(cached, now):
+            return cached.get("aq"), cached.get("weather"), False, fetched_iso
+
+        weather_retry_data: dict | None = None
+        try:
+            weather_retry_data = await self._fetch_open_meteo(WEATHER_URL, weather_params)
+        except (httpx.HTTPError, ValueError) as exc:
+            logger.warning("Open-Meteo weather retry failed: %s", _describe_upstream_error(exc))
+        self._update_cached_weather(db, cache_key, cached, weather_retry_data, now)
+        return cached.get("aq"), weather_retry_data, False, fetched_iso
+
     async def _get_raw_env_bundle(
         self,
         db: Session,
@@ -207,10 +301,15 @@ class EnvironmentalService:
     ) -> tuple[dict | None, dict | None, bool, str]:
         rlat, rlon = _round_coord(latitude), _round_coord(longitude)
         cache_key = f"env:{rlat}:{rlon}"
+        weather_params = {
+            "latitude": rlat,
+            "longitude": rlon,
+            "current": "temperature_2m,relative_humidity_2m,wind_speed_10m",
+            "timezone": "auto",
+        }
         cached, is_stale, fetched_at = self._get_cache(db, cache_key)
         if cached is not None and not is_stale:
-            fetched_iso = fetched_at.isoformat() if fetched_at else datetime.now(UTC).isoformat()
-            return cached.get("aq"), cached.get("weather"), False, fetched_iso
+            return await self._resolve_fresh_cache(db, cache_key, cached, fetched_at, weather_params)
 
         aq_params = {
             "latitude": rlat,
@@ -219,12 +318,6 @@ class EnvironmentalService:
             "hourly": "pm2_5,pm10,nitrogen_dioxide,ozone,carbon_monoxide,sulphur_dioxide,us_aqi,european_aqi",
             "past_days": 1,
             "forecast_days": 2,
-            "timezone": "auto",
-        }
-        weather_params = {
-            "latitude": rlat,
-            "longitude": rlon,
-            "current": "temperature_2m,relative_humidity_2m,wind_speed_10m",
             "timezone": "auto",
         }
         aq_res, weather_res = await asyncio.gather(
@@ -236,18 +329,30 @@ class EnvironmentalService:
         if isinstance(aq_res, BaseException):
             if not isinstance(aq_res, (httpx.HTTPError, ValueError)):
                 raise aq_res
-            logger.warning("Air quality upstream fetch failed: %s", type(aq_res).__name__)
+            logger.warning("Open-Meteo air quality upstream fetch failed: %s", _describe_upstream_error(aq_res))
             if cached is not None:
                 fetched_iso = fetched_at.isoformat() if fetched_at else datetime.now(UTC).isoformat()
                 return cached.get("aq"), cached.get("weather"), True, fetched_iso
             return None, None, True, datetime.now(UTC).isoformat()
 
-        weather_data: dict | None = weather_res if isinstance(weather_res, dict) else None
-        fetched_iso = datetime.now(UTC).isoformat()
+        now = datetime.now(UTC)
+        weather_data: dict | None = None
+        if isinstance(weather_res, BaseException):
+            if not isinstance(weather_res, (httpx.HTTPError, ValueError)):
+                raise weather_res
+            logger.warning("Open-Meteo weather fetch failed: %s", _describe_upstream_error(weather_res))
+        elif isinstance(weather_res, dict):
+            weather_data = weather_res
+
+        cache_payload: dict[str, object] = {"aq": aq_res, "weather": weather_data}
+        if weather_data is None:
+            cache_payload["weather_retry_after"] = _weather_retry_after_iso(now)
+
+        fetched_iso = now.isoformat()
         self._set_cache(
             db,
             cache_key,
-            {"aq": aq_res, "weather": weather_data},
+            cache_payload,
             "open-meteo-aq",
             self.settings.air_quality_cache_ttl_seconds,
         )

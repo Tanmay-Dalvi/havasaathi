@@ -56,11 +56,13 @@ In Render → **Environment**, add:
 | `LOG_LEVEL` | `INFO` |
 | `DATABASE_URL` | Your **Neon pooled** `postgresql://...` connection string |
 | `CORS_ORIGINS` | `https://<your-pages-project>.pages.dev` (add custom domain comma-separated if used; update after Step 8) |
-| `GEMINI_API_KEY` | Your Google AI Studio API key (optional) |
-| `GEMINI_MODEL` | `gemini-3.5-flash` |
-| `CLOUDFLARE_ACCOUNT_ID` | Your Cloudflare Account ID (optional) |
-| `CLOUDFLARE_API_TOKEN` | Your Cloudflare Workers AI API token (optional) |
+| `GEMINI_API_KEY` | Your Google AI Studio API key (`AIza...`, no surrounding quotes) |
+| `GEMINI_MODEL` | `gemini-3.5-flash` (optional; defaults to `gemini-3.5-flash`) |
+| `CLOUDFLARE_ACCOUNT_ID` | Your 32-character hex Cloudflare Account ID |
+| `CLOUDFLARE_API_TOKEN` | Your Cloudflare Workers AI API token (**Workers AI: Read/Edit** scope) |
 | `CLOUDFLARE_MODEL` | `@cf/meta/llama-3.1-8b-instruct-fast` |
+
+> **Important (`sync: false` in `render.yaml`):** Because AI credentials are never stored in Git, you must add `GEMINI_API_KEY`, `CLOUDFLARE_ACCOUNT_ID`, and `CLOUDFLARE_API_TOKEN` manually in the Render Dashboard (**Environment** tab of `hawasaathi-api`) without surrounding quotes or placeholder values, then save/redeploy and verify `GET /api/v1/ai/status` reports `"status": "ready"`.
 
 ## 5. Deploy & Verify Backend
 

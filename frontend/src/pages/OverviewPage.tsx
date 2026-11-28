@@ -123,6 +123,25 @@ export default function OverviewPage() {
                   </div>
                 </dl>
                 <p className="mt-3 text-xs text-[#43574c]">{aq.weather.dispersion_note}</p>
+                {(aq.weather.provider_name || aq.weather.attribution) && (
+                  <p className="mt-2 text-[11px] text-[#43574c]">
+                    <span>Source: {aq.weather.attribution ?? aq.weather.provider_name}</span>
+                    {aq.weather.license_url && (
+                      <>
+                        {" · "}
+                        <a
+                          href={aq.weather.license_url}
+                          target="_blank"
+                          rel="noreferrer"
+                          className="font-medium text-[#0d7a72] underline hover:text-[#14452f]"
+                        >
+                          CC BY 4.0 License
+                        </a>
+                      </>
+                    )}
+                    {aq.weather.observation_timestamp ? ` · Obs: ${aq.weather.observation_timestamp}` : ""}
+                  </p>
+                )}
               </div>
 
               <div className="rounded-xl border border-amber-200 bg-amber-50 p-3 text-xs text-amber-950">

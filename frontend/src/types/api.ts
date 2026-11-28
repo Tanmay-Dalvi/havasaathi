@@ -44,6 +44,11 @@ export interface WeatherSnapshot {
   relative_humidity_pct: number | null;
   wind_speed_kmh: number | null;
   dispersion_note: string;
+  provider?: "open_meteo" | "met_norway" | "unavailable" | null;
+  provider_name?: string | null;
+  attribution?: string | null;
+  license_url?: string | null;
+  observation_timestamp?: string | null;
 }
 
 export interface AirQualitySummaryResponse {

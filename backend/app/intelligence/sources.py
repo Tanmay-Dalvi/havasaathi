@@ -33,6 +33,13 @@ SOURCE_REGISTRY: list[AuthoritativeSource] = [
         summary="Hourly modelled atmospheric composition and forecasts for PM2.5, PM10, NO2, O3, CO, SO2, US AQI, European AQI.",
     ),
     AuthoritativeSource(
+        id="met-no-locationforecast",
+        title="Locationforecast 2.0 API (CC BY 4.0)",
+        organization="The Norwegian Meteorological Institute (MET Norway)",
+        url="https://api.met.no/weatherapi/locationforecast/2.0/documentation",
+        summary="Global meteorological forecast parameters (air temperature, relative humidity, wind speed) used as weather fallback.",
+    ),
+    AuthoritativeSource(
         id="defra-ghg",
         title="UK Government GHG Conversion Factors for Company Reporting",
         organization="UK DESNZ / DEFRA",

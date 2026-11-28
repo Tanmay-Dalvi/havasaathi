@@ -1,7 +1,13 @@
 from typing import Any, cast
 
 from app.environmental.cpcb import cpcb_category_from_aqi, us_aqi_category
-from app.schemas.air_quality import PollutantReading, ProvenanceMetadata, SeverityLevel, WeatherSnapshot
+from app.schemas.air_quality import (
+    PollutantReading,
+    ProvenanceMetadata,
+    SeverityLevel,
+    WeatherProviderId,
+    WeatherSnapshot,
+)
 
 # Maps Open-Meteo current-variable keys to canonical CPCB/WHO keys and display labels.
 _POLLUTANT_SPECS: tuple[tuple[str, str, str], ...] = (
@@ -58,22 +64,61 @@ def build_pollutant_readings(
     return readings
 
 
+def _to_finite_float(raw: Any) -> float | None:
+    if isinstance(raw, bool) or not isinstance(raw, (int, float)):
+        return None
+    val = float(raw)
+    return val if val == val and abs(val) != float("inf") else None
+
+
 def build_weather_snapshot(weather_raw: dict[str, Any] | None, dispersion_fn) -> WeatherSnapshot:
     """Extract weather fields relevant to winter thermal inversions and pollutant dispersion."""
-    w_curr = (weather_raw or {}).get("current") or {}
-    temp_raw = w_curr.get("temperature_2m")
-    hum_raw = w_curr.get("relative_humidity_2m")
-    wind_raw = w_curr.get("wind_speed_10m")
+    if not isinstance(weather_raw, dict):
+        return WeatherSnapshot(
+            dispersion_note=dispersion_fn(None, None, None),
+            provider="unavailable",
+            provider_name="Weather provider unavailable",
+        )
 
-    temp_c = float(temp_raw) if temp_raw is not None else None
-    hum_pct = float(hum_raw) if hum_raw is not None else None
-    wind_kmh = float(wind_raw) if wind_raw is not None else None
+    w_curr = weather_raw.get("current") or {}
+    if not isinstance(w_curr, dict):
+        w_curr = {}
+
+    temp_c = _to_finite_float(w_curr.get("temperature_2m"))
+    hum_pct = _to_finite_float(w_curr.get("relative_humidity_2m"))
+    wind_kmh = _to_finite_float(w_curr.get("wind_speed_10m"))
+
+    if temp_c is None and hum_pct is None and wind_kmh is None:
+        return WeatherSnapshot(
+            dispersion_note=dispersion_fn(None, None, None),
+            provider="unavailable",
+            provider_name="Weather provider unavailable",
+        )
+
+    raw_provider = weather_raw.get("provider")
+    if raw_provider == "met_norway":
+        provider: WeatherProviderId = "met_norway"
+        provider_name = str(weather_raw.get("provider_name") or "MET Norway Locationforecast 2.0")
+        attribution = str(weather_raw.get("attribution") or "Weather forecast data from MET Norway (CC BY 4.0)")
+        license_url = str(weather_raw.get("license_url") or "https://creativecommons.org/licenses/by/4.0/")
+        obs_ts = weather_raw.get("observation_timestamp")
+    else:
+        provider = "open_meteo"
+        provider_name = "Open-Meteo Forecast API"
+        attribution = "Weather data by Open-Meteo.com (CC BY 4.0)"
+        license_url = "https://creativecommons.org/licenses/by/4.0/"
+        obs_ts = w_curr.get("time")
 
     return WeatherSnapshot(
         temperature_c=temp_c,
         relative_humidity_pct=hum_pct,
         wind_speed_kmh=wind_kmh,
         dispersion_note=dispersion_fn(wind_kmh, hum_pct, temp_c),
+        provider=provider,
+        provider_name=provider_name,
+        attribution=attribution,
+        license_url=license_url,
+        observation_timestamp=str(obs_ts) if isinstance(obs_ts, str) and obs_ts else None,
     )
 
 
@@ -83,11 +128,18 @@ def build_summary_provenance(
     obs_time: str | None,
     fetched_iso: str,
     is_stale: bool,
+    weather_provider: WeatherProviderId | None = None,
 ) -> ProvenanceMetadata:
     """Create transparent source and methodology metadata for an air-quality summary."""
     freshness = (
         "Stale cached modelled snapshot (live API unreachable)" if is_stale else "Cached/live within 15m TTL"
     )
+    methodology = (
+        "Gridded CAMS atmospheric model values (~40 km global / ~10 km regional). "
+        "CPCB indicative index computed via official linear sub-index breakpoints over trailing modelled hours."
+    )
+    if weather_provider == "met_norway":
+        methodology += " Weather fallback served by MET Norway Locationforecast 2.0 (CC BY 4.0)."
     return ProvenanceMetadata(
         source_name="Open-Meteo Air Quality API (CAMS Model)",
         source_type="modelled_grid",
@@ -96,10 +148,7 @@ def build_summary_provenance(
         fetched_at=fetched_iso,
         is_stale=is_stale,
         freshness_label=freshness,
-        methodology=(
-            "Gridded CAMS atmospheric model values (~40 km global / ~10 km regional). "
-            "CPCB indicative index computed via official linear sub-index breakpoints over trailing modelled hours."
-        ),
+        methodology=methodology,
         limitations=(
             "Modelled grid output — not a physical local CPCB/EPA monitoring station reading. "
             "Micro-local traffic or burning spikes may exceed gridded estimates."

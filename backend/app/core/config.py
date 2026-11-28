@@ -85,6 +85,9 @@ class Settings(BaseSettings):
     air_quality_cache_ttl_seconds: int = Field(default=900, ge=60, le=7200)
     geocoding_cache_ttl_seconds: int = Field(default=86400, ge=300, le=604800)
     max_request_body_bytes: int = Field(default=65536, ge=1024, le=1048576)
+    met_no_user_agent: str = Field(
+        default="HawaSaathi/1.0 (https://github.com/Tanmay-Dalvi/havasaathi; tanmaydalvi1223@gmail.com)"
+    )
 
     @field_validator(
         "gemini_api_key",
@@ -92,6 +95,7 @@ class Settings(BaseSettings):
         "cloudflare_account_id",
         "cloudflare_api_token",
         "cloudflare_model",
+        "met_no_user_agent",
         mode="before",
     )
     @classmethod

@@ -123,7 +123,17 @@ function mockFetchImplementation(url: string, init?: RequestInit) {
           pollutants: [
             { key: "pm2_5", label: "PM2.5", value: 165, unit: "ug/m3", who_24h_guideline: 15, exceeds_who: true, sub_index_cpcb_indicative: 245 },
           ],
-          weather: { temperature_c: 13, relative_humidity_pct: 74, wind_speed_kmh: 4.5, dispersion_note: "Low winter wind." },
+          weather: {
+            temperature_c: 13,
+            relative_humidity_pct: 74,
+            wind_speed_kmh: 4.5,
+            dispersion_note: "Low winter wind.",
+            provider: "met_norway",
+            provider_name: "MET Norway Locationforecast 2.0",
+            attribution: "Weather forecast data from MET Norway (CC BY 4.0)",
+            license_url: "https://creativecommons.org/licenses/by/4.0/",
+            observation_timestamp: "2026-11-28T12:00:00Z",
+          },
           recommendations: ["Avoid outdoor jogging."],
           safety_advisory: "High health risk for sensitive groups.",
           provenance: {
@@ -286,11 +296,16 @@ describe("HawaSaathi Frontend", () => {
     vi.stubGlobal("fetch", vi.fn((input: RequestInfo | URL, init?: RequestInit) => mockFetchImplementation(String(input), init)));
   });
 
-  it("renders dashboard provenance, AQI severity, and accessibility landmarks", async () => {
+  it("renders dashboard provenance, AQI severity, weather attribution, and accessibility landmarks", async () => {
     renderApp("/");
     expect(screen.getByText("Skip to main content")).toBeInTheDocument();
     expect(await screen.findByText(/Open-Meteo Air Quality API/i)).toBeInTheDocument();
     expect(await screen.findByText(/Poor \(Indicative CPCB-scale\)/i)).toBeInTheDocument();
+    expect(await screen.findByText(/Weather forecast data from MET Norway/i)).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: /CC BY 4\.0 License/i })).toHaveAttribute(
+      "href",
+      "https://creativecommons.org/licenses/by/4.0/"
+    );
     expect(screen.getByText(/AI Mode: Deterministic Local/i)).toBeInTheDocument();
   });
 

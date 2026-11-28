@@ -4,6 +4,7 @@ from pydantic import BaseModel, Field
 
 IntelligenceMode = Literal["gemini", "cloudflare", "deterministic"]
 SeverityLevel = Literal["good", "satisfactory", "moderate", "poor", "very_poor", "severe", "unavailable"]
+WeatherProviderId = Literal["open_meteo", "met_norway", "unavailable"]
 
 
 class ProvenanceMetadata(BaseModel):
@@ -43,6 +44,11 @@ class WeatherSnapshot(BaseModel):
     relative_humidity_pct: float | None = None
     wind_speed_kmh: float | None = None
     dispersion_note: str
+    provider: WeatherProviderId | None = None
+    provider_name: str | None = None
+    attribution: str | None = None
+    license_url: str | None = None
+    observation_timestamp: str | None = None
 
 
 class AirQualitySummaryResponse(BaseModel):

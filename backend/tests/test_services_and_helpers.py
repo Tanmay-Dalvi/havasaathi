@@ -216,7 +216,10 @@ async def test_concurrent_env_fetch_survives_partial_weather_failure(db_session:
         weather_started.set()
         raise httpx.TimeoutException("weather down")
 
-    with patch.object(service, "_fetch_open_meteo", side_effect=_concurrent_fetch):
+    with (
+        patch.object(service, "_fetch_open_meteo", side_effect=_concurrent_fetch),
+        patch.object(service, "_fetch_met_norway_weather", new_callable=AsyncMock, return_value=None),
+    ):
         res = await service.get_air_quality_summary(db_session, "Delhi", 28.61, 77.21, "IN")
         assert len(started_urls) == 2
         assert res.primary_aqi is not None
@@ -237,6 +240,7 @@ async def test_failed_weather_does_not_poison_cache_and_recovers_after_cooldown(
             new_callable=AsyncMock,
             side_effect=[aq_payload, httpx.TimeoutException("weather timeout")],
         ) as mock_fetch,
+        patch.object(service, "_fetch_met_norway_weather", new_callable=AsyncMock, return_value=None),
     ):
         first = await service.get_air_quality_summary(db_session, "Mumbai", 19.07, 72.88, "IN")
         assert first.primary_aqi is not None
@@ -301,12 +305,15 @@ async def test_global_weather_429_cooldown_skips_redundant_weather_calls_across_
     )
     err_429 = httpx.HTTPStatusError("429 Too Many Requests", request=req_weather, response=r429)
 
-    with patch.object(
-        service,
-        "_fetch_open_meteo",
-        new_callable=AsyncMock,
-        side_effect=[aq_payload, err_429],
-    ) as mock_first:
+    with (
+        patch.object(
+            service,
+            "_fetch_open_meteo",
+            new_callable=AsyncMock,
+            side_effect=[aq_payload, err_429],
+        ) as mock_first,
+        patch.object(service, "_fetch_met_norway_weather", new_callable=AsyncMock, return_value=None),
+    ):
         delhi = await service.get_air_quality_summary(db_session, "Delhi", 28.61, 77.21, "IN")
         assert delhi.primary_aqi is not None
         assert delhi.weather.temperature_c is None
@@ -314,12 +321,15 @@ async def test_global_weather_429_cooldown_skips_redundant_weather_calls_across_
         assert service._weather_rate_limited_until is not None
 
     # Request for a DIFFERENT uncached city must call ONLY AQ_URL and skip WEATHER_URL while in cooldown
-    with patch.object(
-        service,
-        "_fetch_open_meteo",
-        new_callable=AsyncMock,
-        return_value=aq_payload,
-    ) as mock_second:
+    with (
+        patch.object(
+            service,
+            "_fetch_open_meteo",
+            new_callable=AsyncMock,
+            return_value=aq_payload,
+        ) as mock_second,
+        patch.object(service, "_fetch_met_norway_weather", new_callable=AsyncMock, return_value=None),
+    ):
         mumbai = await service.get_air_quality_summary(db_session, "Mumbai", 19.07, 72.88, "IN")
         assert mumbai.primary_aqi is not None
         assert mumbai.weather.dispersion_note == "Meteorological dispersion data unavailable."

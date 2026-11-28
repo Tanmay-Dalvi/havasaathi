@@ -14,7 +14,9 @@ from app.environmental.advisory import (
     _mean_non_null,
     analyze_clean_air_windows,
 )
+from app.environmental.cache import upsert_environmental_cache
 from app.environmental.cpcb import compute_indicative_cpcb_aqi
+from app.environmental.met_norway import fetch_met_norway_weather
 from app.environmental.summary_builder import (
     build_pollutant_readings,
     build_summary_provenance,
@@ -153,7 +155,11 @@ def _unavailable_summary(
         severity="unavailable",
         dominant_pollutant=None,
         pollutants=[],
-        weather=WeatherSnapshot(dispersion_note="Weather data unavailable."),
+        weather=WeatherSnapshot(
+            dispersion_note="Weather data unavailable.",
+            provider="unavailable",
+            provider_name="Weather provider unavailable",
+        ),
         recommendations=recs,
         safety_advisory=advisory,
         provenance=ProvenanceMetadata(
@@ -189,27 +195,27 @@ class EnvironmentalService:
         is_stale = now > _ensure_utc(entry.expires_at)
         return payload, is_stale, _ensure_utc(entry.fetched_at)
 
-    def _set_cache(self, db: Session, cache_key: str, payload: dict, source: str, ttl_seconds: int) -> None:
+    def _set_cache(
+        self,
+        db: Session,
+        cache_key: str,
+        payload: dict,
+        source: str,
+        ttl_seconds: int,
+        *,
+        preserve_existing_weather_if_none: bool = False,
+    ) -> None:
         now = datetime.now(UTC)
         expires = now + timedelta(seconds=ttl_seconds)
-        serialized = json.dumps(payload)
-        existing = db.get(EnvironmentalCache, cache_key)
-        if existing:
-            existing.payload_json = serialized
-            existing.source = source
-            existing.fetched_at = now
-            existing.expires_at = expires
-        else:
-            db.add(
-                EnvironmentalCache(
-                    cache_key=cache_key,
-                    payload_json=serialized,
-                    source=source,
-                    fetched_at=now,
-                    expires_at=expires,
-                )
-            )
-        db.commit()
+        upsert_environmental_cache(
+            db,
+            cache_key,
+            payload,
+            source,
+            now,
+            expires,
+            preserve_existing_weather_if_none=preserve_existing_weather_if_none,
+        )
 
     def _weather_in_global_cooldown(self, now: datetime) -> bool:
         return self._weather_rate_limited_until is not None and now < self._weather_rate_limited_until
@@ -339,6 +345,22 @@ class EnvironmentalService:
                 message="Location search is temporarily unreachable. You may retry or select a saved city.",
             )
 
+    async def _fetch_met_norway_weather(
+        self,
+        db: Session,
+        latitude: float,
+        longitude: float,
+        now: datetime,
+    ) -> dict | None:
+        return await fetch_met_norway_weather(
+            db,
+            latitude,
+            longitude,
+            user_agent=self.settings.met_no_user_agent,
+            timeout_seconds=self.settings.external_api_timeout_seconds,
+            now=now,
+        )
+
     async def _resolve_fresh_cache(
         self,
         db: Session,
@@ -346,18 +368,25 @@ class EnvironmentalService:
         cached: dict,
         fetched_at: datetime | None,
         weather_params: dict,
+        latitude: float,
+        longitude: float,
     ) -> tuple[dict | None, dict | None, bool, str]:
         fetched_iso = fetched_at.isoformat() if fetched_at else datetime.now(UTC).isoformat()
         now = datetime.now(UTC)
-        if self._weather_in_global_cooldown(now) or not _should_retry_weather(cached, now):
+        if not _should_retry_weather(cached, now):
             return cached.get("aq"), cached.get("weather"), False, fetched_iso
 
         weather_retry_data: dict | None = None
         cooldown = _WEATHER_RETRY_COOLDOWN_SECONDS
-        try:
-            weather_retry_data = await self._fetch_open_meteo(WEATHER_URL, weather_params)
-        except (httpx.HTTPError, ValueError) as exc:
-            cooldown = self._record_weather_failure(exc, now)
+        if not self._weather_in_global_cooldown(now):
+            try:
+                weather_retry_data = await self._fetch_open_meteo(WEATHER_URL, weather_params)
+            except (httpx.HTTPError, ValueError) as exc:
+                cooldown = self._record_weather_failure(exc, now)
+
+        if weather_retry_data is None:
+            weather_retry_data = await self._fetch_met_norway_weather(db, latitude, longitude, now)
+
         self._update_cached_weather(db, cache_key, cached, weather_retry_data, now, cooldown)
         return cached.get("aq"), weather_retry_data, False, fetched_iso
 
@@ -382,6 +411,8 @@ class EnvironmentalService:
         db: Session,
         latitude: float,
         longitude: float,
+        *,
+        include_weather: bool = True,
     ) -> tuple[dict | None, dict | None, bool, str]:
         rlat, rlon = _round_coord(latitude), _round_coord(longitude)
         cache_key = f"env:{rlat}:{rlon}"
@@ -393,7 +424,10 @@ class EnvironmentalService:
         }
         cached, is_stale, fetched_at = self._get_cache(db, cache_key)
         if cached is not None and not is_stale:
-            return await self._resolve_fresh_cache(db, cache_key, cached, fetched_at, weather_params)
+            if not include_weather:
+                fetched_iso = fetched_at.isoformat() if fetched_at else datetime.now(UTC).isoformat()
+                return cached.get("aq"), cached.get("weather"), False, fetched_iso
+            return await self._resolve_fresh_cache(db, cache_key, cached, fetched_at, weather_params, rlat, rlon)
 
         aq_params = {
             "latitude": rlat,
@@ -405,7 +439,7 @@ class EnvironmentalService:
             "timezone": "auto",
         }
         now_start = datetime.now(UTC)
-        skip_weather = self._weather_in_global_cooldown(now_start)
+        skip_weather = (not include_weather) or self._weather_in_global_cooldown(now_start)
         aq_res, weather_res = await self._fetch_upstream_bundle(aq_params, weather_params, skip_weather)
 
         if isinstance(aq_res, BaseException):
@@ -420,15 +454,19 @@ class EnvironmentalService:
         now = datetime.now(UTC)
         weather_data: dict | None = None
         cooldown = _WEATHER_RETRY_COOLDOWN_SECONDS
-        if isinstance(weather_res, BaseException):
-            if not isinstance(weather_res, (httpx.HTTPError, ValueError)):
-                raise weather_res
-            cooldown = self._record_weather_failure(weather_res, now)
-        elif isinstance(weather_res, dict):
-            weather_data = weather_res
+        if include_weather:
+            if isinstance(weather_res, BaseException):
+                if not isinstance(weather_res, (httpx.HTTPError, ValueError)):
+                    raise weather_res
+                cooldown = self._record_weather_failure(weather_res, now)
+            elif isinstance(weather_res, dict):
+                weather_data = weather_res
+
+            if weather_data is None:
+                weather_data = await self._fetch_met_norway_weather(db, rlat, rlon, now)
 
         cache_payload: dict[str, object] = {"aq": aq_res, "weather": weather_data}
-        if weather_data is None:
+        if include_weather and weather_data is None:
             retry_target = (
                 self._weather_rate_limited_until.isoformat()
                 if skip_weather and self._weather_rate_limited_until is not None
@@ -443,6 +481,7 @@ class EnvironmentalService:
             cache_payload,
             "open-meteo-aq",
             self.settings.air_quality_cache_ttl_seconds,
+            preserve_existing_weather_if_none=not include_weather,
         )
         return aq_res, weather_data, False, fetched_iso
 
@@ -519,6 +558,7 @@ class EnvironmentalService:
                 obs_time=obs_time,
                 fetched_iso=fetched_iso,
                 is_stale=is_stale,
+                weather_provider=weather.provider,
             ),
         )
 
@@ -529,7 +569,9 @@ class EnvironmentalService:
         latitude: float,
         longitude: float,
     ) -> AirQualityForecastResponse:
-        aq_raw, _weather_raw, is_stale, fetched_iso = await self._get_raw_env_bundle(db, latitude, longitude)
+        aq_raw, _weather_raw, is_stale, fetched_iso = await self._get_raw_env_bundle(
+            db, latitude, longitude, include_weather=False
+        )
         if aq_raw is None:
             return AirQualityForecastResponse(
                 location_name=location_name,

@@ -66,8 +66,11 @@
 - Added `backend/Dockerfile`, `frontend/Dockerfile`, `frontend/nginx.conf`, `docker-compose.yml`, `.dockerignore`, and `docs/DEPLOYMENT.md`.
 - Production mode (`ENVIRONMENT=production`) disables `/api/docs`; `uvicorn` and `vite build` verified natively. Container build/push to external cloud host not executed (`NOT APPLICABLE` without target server).
 
-## N–P. GitHub Repository, Branch, Commit & Push Verification
-- See `docs/GITHUB_RELEASE.md` for the verified remote branch, commit hash, and push confirmation.
+## N–P. GitHub Repository, Branch, Commit & Push Verification — PASS
+- **Repository:** `https://github.com/Tanmay-Dalvi/havasaathi`
+- **Branch:** `main`
+- **Release Commit Hash:** `1e80e00b8325772bc620bc06d8344f3aafd03206` (`feat: release HawaSaathi environmental intelligence platform`)
+- **Push Verification:** Confirmed via `git push -u origin main` and `git ls-remote origin` (`refs/heads/main`). See `docs/GITHUB_RELEASE.md`.
 
 ## Q. Remaining Limitations
 - Official Indian CPCB station feed requires a `data.gov.in` API key; modelled CAMS grids + indicative CPCB sub-index calculations remain active with explicit provenance labels.

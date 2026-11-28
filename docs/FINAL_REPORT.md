@@ -22,7 +22,7 @@ All 9 primary modules are implemented, connected to real REST endpoints (`/api/v
 
 ## 4. AI Provider Status
 - **Layer 1 — Google Gemini (`backend/app/providers/gemini.py`):** Implemented using `google-genai` SDK (`GEMINI_API_KEY`, `GEMINI_MODEL`, default `gemini-3.5-flash`). **Implemented and verified live** alongside fault-injection mock tests.
-- **Layer 2 — Cloudflare Workers AI (`backend/app/providers/cloudflare.py`):** Implemented using Workers AI OpenAI-compatible REST endpoint (`@cf/meta/llama-3.1-8b-instruct-fast`). **Implemented; contract-tested with mocks & fault-injection; live API verification pending user `.env` credentials.**
+- **Layer 2 — Cloudflare Workers AI (`backend/app/providers/cloudflare.py`):** Implemented using Workers AI OpenAI-compatible REST endpoint (`@cf/meta/llama-3.1-8b-instruct-fast` default, with automatic fast fallback when a custom reasoning model such as `@cf/zai-org/glm-4.7-flash` returns empty `content` or times out). **Implemented and verified live** alongside fault-injection mock tests.
 - **Layer 3 — Deterministic Local Engine (`backend/app/intelligence/deterministic.py`):** **Implemented and verified** across unit, integration, and live E2E runs with zero external AI credentials.
 
 ## 5. Environmental Data Integration Status
@@ -76,7 +76,6 @@ Playwright Chromium (`e2e/journeys.spec.ts`): **3/3 test suites passed (7.6s)** 
 
 ## 14. Remaining Limitations & Future Improvements
 - Add an optional `DataGovCPCBProvider` implementing official station feeds if a `data.gov.in` API key is supplied.
-- Run live Gemini (`gemini-3.8-flash`) and Cloudflare (`@cf/meta/llama-3.1-8b-instruct-fast`) smoke checks once API keys are placed in `.env`.
 - Consider migrating Recharts v2 to v3 in a future release cycle to eliminate upstream deprecation notices.
 
 ## 15. Exact Local Execution Instructions

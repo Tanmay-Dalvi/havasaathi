@@ -16,7 +16,7 @@ HawaSaathi is an environmental decision-support platform designed to help famili
 8. [Database & Local Execution](#8-database--local-execution)
 9. [Production Build & Deployment](#9-production-build--deployment)
 10. [Testing & Quality Verification](#10-testing--quality-verification)
-11. [REST API Reference](#11-rest-api-reference)
+11. [REST API Documentation](#11-rest-api-documentation)
 12. [Environmental Data Sources & Scientific Methodology](#12-environmental-data-sources--scientific-methodology)
 13. [Security, Accessibility & Offline Limitations](#13-security-accessibility--offline-limitations)
 14. [Troubleshooting](#14-troubleshooting)

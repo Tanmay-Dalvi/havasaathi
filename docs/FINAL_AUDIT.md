@@ -26,7 +26,7 @@
 - Regex secret scan across source trees and staged Git files confirmed **0 exposed credentials**. (`gitleaks` binary is not installed on host; custom pattern scan + staged file inspection executed.)
 
 ## E. Gemini API Verification — PASS
-- `.env` contains configured `GEMINI_API_KEY` (`GEMINI_MODEL` empty -> default `gemini-3.5-flash`).
+- `.env` contains configured `GEMINI_API_KEY` with `GEMINI_MODEL=''` (blank), so `GeminiProvider` resolves its default `gemini-3.5-flash` model.
 - **Resolved Finding (High):** `gemini-3.8-flash` timed out / returned `503 UNAVAILABLE` after `18.7s`, exceeding the frontend's `15s` timeout. Switched default to verified `gemini-3.5-flash`, tightened backend `ai_timeout_seconds` to `8.0s`, and raised frontend AI route timeouts to `35,000ms`.
 - Live `GeminiProvider` verified: **`PASS` in `1,908ms`** (ping) and **`4,642ms`** (full `AIOrchestrator.answer_assistant`).
 - Fault simulations (`429`, `500`, `401` immediate circuit-open, timeout, malformed JSON) verified in `test_ai_providers_and_orchestrator.py`.

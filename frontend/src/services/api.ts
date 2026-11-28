@@ -17,7 +17,24 @@ import type {
   UserPreferencePayload,
 } from "../types/api";
 
-const API_BASE = "/api/v1";
+export function resolveApiBaseUrl(
+  rawBaseUrl: string | undefined = import.meta.env.VITE_API_BASE_URL,
+  isProd: boolean = import.meta.env.PROD
+): string {
+  const trimmed = (rawBaseUrl ?? "").trim().replace(/\/+$/, "");
+  if (!trimmed) {
+    return "/api/v1";
+  }
+
+  let normalized = trimmed;
+  const isLocalHost = /^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/i.test(normalized);
+  if (isProd && !isLocalHost && normalized.startsWith("http://")) {
+    normalized = "https://" + normalized.slice("http://".length);
+  }
+  return normalized.endsWith("/api/v1") ? normalized : `${normalized}/api/v1`;
+}
+
+const API_BASE = resolveApiBaseUrl();
 
 export class ApiClientError extends Error {
   status: number;
@@ -27,7 +44,7 @@ export class ApiClientError extends Error {
   }
 }
 
-async function requestJson<T>(path: string, init?: RequestInit, timeoutMs = 15000): Promise<T> {
+async function requestJson<T>(path: string, init?: RequestInit, timeoutMs = 30000): Promise<T> {
   const controller = new AbortController();
   const timer = window.setTimeout(() => controller.abort(), timeoutMs);
 
@@ -67,7 +84,7 @@ async function requestJson<T>(path: string, init?: RequestInit, timeoutMs = 1500
 }
 
 export const api = {
-  getHealth: () => requestJson<HealthResponse>("/health", undefined, 5000),
+  getHealth: () => requestJson<HealthResponse>("/health", undefined, 25000),
   getAIStatus: () => requestJson<AIStatusResponse>("/ai/status"),
 
   getAirQuality: (params?: { latitude?: number; longitude?: number; location_name?: string; country_code?: string | null }) => {
@@ -114,7 +131,7 @@ export const api = {
     home_ventilation?: string;
     budget_preference?: string;
     vulnerability_note?: string | null;
-  }) => requestJson<DailyRoutineOut>("/routines/generate", { method: "POST", body: JSON.stringify(payload) }, 35000),
+  }) => requestJson<DailyRoutineOut>("/routines/generate", { method: "POST", body: JSON.stringify(payload) }, 45000),
   saveRoutine: (routine: DailyRoutineOut) =>
     requestJson<DailyRoutineOut>("/routines/save", { method: "POST", body: JSON.stringify(routine) }),
   deleteRoutine: (id: number) => requestJson<void>(`/routines/${id}`, { method: "DELETE" }),
@@ -156,5 +173,5 @@ export const api = {
   }) => requestJson<CommunityChallengeOut>("/community/challenges/join", { method: "POST", body: JSON.stringify(payload) }),
 
   askAssistant: (payload: { message: string; city?: string; latitude?: number; longitude?: number }) =>
-    requestJson<AssistantChatResponse>("/assistant/chat", { method: "POST", body: JSON.stringify(payload) }, 35000),
+    requestJson<AssistantChatResponse>("/assistant/chat", { method: "POST", body: JSON.stringify(payload) }, 45000),
 };

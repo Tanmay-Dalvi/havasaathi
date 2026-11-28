@@ -4,6 +4,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { MemoryRouter } from "react-router-dom";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { AppRoutes } from "../src/App";
+import { resolveApiBaseUrl } from "../src/services/api";
 
 function mockFetchImplementation(url: string, init?: RequestInit) {
   if (url.endsWith("/api/v1/health")) {
@@ -317,5 +318,17 @@ describe("HawaSaathi Frontend", () => {
       window.dispatchEvent(new Event("offline"));
     });
     expect(await screen.findByText(/Browser Offline/i)).toBeInTheDocument();
+  });
+
+  it("resolves local proxy and HTTPS production API base URLs properly", () => {
+    expect(resolveApiBaseUrl(undefined, false)).toBe("/api/v1");
+    expect(resolveApiBaseUrl("", true)).toBe("/api/v1");
+    expect(resolveApiBaseUrl("http://hawasaathi-api.onrender.com/", true)).toBe(
+      "https://hawasaathi-api.onrender.com/api/v1"
+    );
+    expect(resolveApiBaseUrl("https://hawasaathi-api.onrender.com", true)).toBe(
+      "https://hawasaathi-api.onrender.com/api/v1"
+    );
+    expect(resolveApiBaseUrl("http://127.0.0.1:8000", false)).toBe("http://127.0.0.1:8000/api/v1");
   });
 });

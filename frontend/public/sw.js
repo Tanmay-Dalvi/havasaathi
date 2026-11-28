@@ -18,8 +18,8 @@ self.addEventListener("activate", (event) => {
 
 self.addEventListener("fetch", (event) => {
   const url = new URL(event.request.url);
-  // Never cache live API responses in the service worker; backend handles staleness & timestamps explicitly.
-  if (url.pathname.startsWith("/api/")) {
+  // Never cache live or cross-origin API responses in the service worker; backend handles staleness explicitly.
+  if (url.origin !== self.location.origin || url.pathname.startsWith("/api/")) {
     return;
   }
   if (event.request.method !== "GET") {

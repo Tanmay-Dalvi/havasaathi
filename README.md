@@ -169,7 +169,9 @@ cd frontend && npm run build
 Outputs optimized, route-split static assets into `frontend/dist/`.
 
 ### Containerized / Production Deployment
-Dockerfiles (`backend/Dockerfile`, `frontend/Dockerfile`), Nginx reverse-proxy configuration (`frontend/nginx.conf`), and `docker-compose.yml` are included. See [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md) for Docker Compose and Ubuntu systemd + Nginx instructions.
+Dockerfiles (`backend/Dockerfile`, `frontend/Dockerfile`), Nginx reverse-proxy configuration (`frontend/nginx.conf`), `render.yaml`, Cloudflare Pages rules (`frontend/public/_redirects`, `frontend/public/_headers`), and `docker-compose.yml` are included.
+- **Free-Tier Cloud Hosting (Cloudflare Pages + Render + Neon PostgreSQL):** [docs/FREE_DEPLOYMENT_GUIDE.md](docs/FREE_DEPLOYMENT_GUIDE.md)
+- **Container / Bare-Metal Deployment:** [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md)
 
 ---
 

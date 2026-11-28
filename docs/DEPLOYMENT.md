@@ -2,6 +2,8 @@
 
 This document describes verified deployment options, environment requirements, reverse-proxy configuration, and operational checks for running **HawaSaathi** in production.
 
+> For zero-cost cloud hosting using **Cloudflare Pages + Render Free Web Service + Neon Free PostgreSQL**, follow the step-by-step [Free-Tier Production Deployment Guide](FREE_DEPLOYMENT_GUIDE.md).
+
 ---
 
 ## 1. Architecture & Process Model

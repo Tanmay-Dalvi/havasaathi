@@ -1,10 +1,35 @@
 from functools import lru_cache
 from pathlib import Path
+from urllib.parse import parse_qsl, urlencode, urlparse, urlunparse
 
 from pydantic import Field, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 PROJECT_ROOT = Path(__file__).resolve().parents[3]
+
+
+def normalize_database_url(raw_url: str) -> str:
+    """Normalize SQLite relative paths and PostgreSQL/Neon URLs for SQLAlchemy + psycopg v3."""
+    url = raw_url.strip()
+    if url.startswith("sqlite:///./"):
+        rel = url.removeprefix("sqlite:///./")
+        return f"sqlite:///{(PROJECT_ROOT / rel).resolve()}"
+
+    if url.startswith("postgres://"):
+        url = "postgresql+psycopg://" + url.removeprefix("postgres://")
+    elif url.startswith("postgresql://"):
+        url = "postgresql+psycopg://" + url.removeprefix("postgresql://")
+
+    if url.startswith("postgresql+psycopg://"):
+        parsed = urlparse(url)
+        query = dict(parse_qsl(parsed.query, keep_blank_values=True))
+        hostname = (parsed.hostname or "").lower()
+        is_local = hostname in ("localhost", "127.0.0.1", "::1")
+        if not is_local and "sslmode" not in query:
+            query["sslmode"] = "require"
+        url = urlunparse(parsed._replace(query=urlencode(query)))
+
+    return url
 
 
 class Settings(BaseSettings):
@@ -42,15 +67,22 @@ class Settings(BaseSettings):
 
     @field_validator("database_url", mode="before")
     @classmethod
-    def _resolve_relative_sqlite_url(cls, value: str) -> str:
-        if isinstance(value, str) and value.startswith("sqlite:///./"):
-            rel = value.removeprefix("sqlite:///./")
-            return f"sqlite:///{(PROJECT_ROOT / rel).resolve()}"
+    def _normalize_db_url(cls, value: str) -> str:
+        if isinstance(value, str):
+            return normalize_database_url(value)
         return value
 
     @property
     def cors_origin_list(self) -> list[str]:
-        return [origin.strip() for origin in self.cors_origins.split(",") if origin.strip()]
+        return [origin.strip().rstrip("/") for origin in self.cors_origins.split(",") if origin.strip()]
+
+    @property
+    def is_sqlite(self) -> bool:
+        return self.database_url.startswith("sqlite")
+
+    @property
+    def is_postgres(self) -> bool:
+        return self.database_url.startswith("postgresql")
 
     @property
     def gemini_configured(self) -> bool:

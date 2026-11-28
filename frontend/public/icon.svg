@@ -1,0 +1,5 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" role="img" aria-label="HawaSaathi Logo">
+  <rect width="128" height="128" rx="28" fill="#14452F"/>
+  <path d="M32 70c10-20 34-30 62-26-4 28-24 44-50 44-6 0-10-1-12-2 10-8 24-16 40-20-16 1-29 5-40 4z" fill="#14B8A6"/>
+  <path d="M28 88h72M38 100h52" stroke="#E6F4F1" stroke-width="6" stroke-linecap="round"/>
+</svg>

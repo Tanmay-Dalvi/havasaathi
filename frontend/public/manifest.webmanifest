@@ -1,0 +1,17 @@
+{
+  "name": "HawaSaathi — Winter Smog & Clean-Air Platform",
+  "short_name": "HawaSaathi",
+  "description": "Environmental decision-support platform for families navigating winter smog and urban air pollution.",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#F7F8F6",
+  "theme_color": "#14452F",
+  "icons": [
+    {
+      "src": "/icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}

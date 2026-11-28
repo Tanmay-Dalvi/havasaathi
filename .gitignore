@@ -1,0 +1,51 @@
+# Environment & Secrets
+.env
+.env.*
+!.env.example
+!.env.template
+
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+.venv/
+venv/
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+.coverage
+coverage.xml
+htmlcov/
+*.egg-info/
+dist/
+build/
+
+# Node / Frontend
+node_modules/
+frontend/dist/
+frontend/.vite/
+frontend/coverage/
+*.tsbuildinfo
+
+# Test & Playwright Artifacts
+playwright-report/
+test-results/
+**/test-results/
+blob-report/
+
+# Local Runtime Data, Databases, Uploads & Logs
+*.db
+*.db-journal
+*.db-wal
+*.db-shm
+*.sqlite*
+uploads/
+*.log
+*.tmp
+*.bak
+
+# OS / Editor
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/

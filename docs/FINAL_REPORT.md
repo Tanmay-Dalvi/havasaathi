@@ -34,7 +34,7 @@ Verified in `test_ai_providers_and_orchestrator.py` across 12 scenarios (Gemini 
 
 ## 7. Test Results & Backend Coverage
 - **Backend Ruff Lint:** 0 errors (`ruff check app tests`).
-- **Backend Pytest:** **24/24 passed**, **93% total coverage** across `backend/app/` (`calculations/impact.py` 90%, `environmental/cpcb.py` 91%, `intelligence/safety.py` 100%, `intelligence/deterministic.py` 92%, `intelligence/orchestrator.py` 93%, `api/v1/routes.py` 91%).
+- **Backend Pytest:** **25/25 passed**, **93% total coverage** across `backend/app/` (`calculations/impact.py` 90%, `environmental/cpcb.py` 91%, `intelligence/safety.py` 100%, `intelligence/deterministic.py` 92%, `intelligence/orchestrator.py` 95%, `api/v1/routes.py` 91%).
 - **Frontend Checks:** `tsc --noEmit` (0 errors), `eslint src tests` (0 errors), `vitest run` (**6/6 passed**).
 
 ## 8. Frontend Build Result
@@ -70,7 +70,7 @@ Playwright Chromium (`e2e/journeys.spec.ts`): **3/3 test suites passed (7.6s)** 
 | **Code Quality** | Strong | Modular backend (`environmental/`, `calculations/`, `intelligence/`, `providers/`, `api/v1/`) and typed frontend (`pages/`, `charts/`, `components/`); `ruff check`, `tsc --noEmit`, and `eslint` all pass with 0 errors. | Minor unreachable error branches in provider clients (~7% uncovered lines). |
 | **Security** | Strong | Backend-isolated secrets, `redact_secrets` logger, `413` size cap, `429` rate limit, CORS allowlist, `pip-audit` (0 vulns), `npm audit --omit=dev` (0 vulns after `zod` upgrade), secret scan clean. | None critical/high; production TLS/HTTPS termination expected at reverse proxy if deployed publicly. |
 | **Efficiency** | Strong | SQLite 15-min AQ cache reduces latency from `1104.9ms` to `2.4ms`; lazy-loaded React routes; debounced geocoding; `LCP=492ms`, `CLS=0.0003`. | `charts` chunk (`111.39 kB` gz) reflects Recharts library size, mitigated via route-level lazy loading. |
-| **Testing** | Strong | 24/24 backend Pytest (93% coverage), 6/6 Vitest component tests, 3/3 Playwright E2E suites covering all 10 user journeys + fault-injection simulations. | Live Gemini & Cloudflare API responses simulated with mocks/fault-injection pending user `.env` keys. |
+| **Testing** | Strong | 25/25 backend Pytest (93% coverage), 6/6 Vitest component tests, 3/3 Playwright E2E suites covering all 10 user journeys + live Gemini (`gemini-3.5-flash`) & Cloudflare fallback checks. | Live Docker container runtime execution not run on host. |
 | **Accessibility** | Strong | WCAG 2.2 AA targeted semantics: skip link, `<main>`/`<nav>` landmarks, `0` ESLint `jsx-a11y` errors, `0` unlabeled inputs, `prefers-reduced-motion`, chart `<figcaption>` summaries, icon+text severity badges. | Full assistive screen-reader manual walkthrough (NVDA/Orca) not executed automatically. |
 | **Problem Alignment** | Strong | All 9 modules directly address winter smog exposure reduction, clean-air windows, indoor protection, low-emission mobility, personal impact math, community action, and safety overrides. | Official CPCB ground-station telemetry awaits registered `data.gov.in` API integration. |
 
